@@ -1,0 +1,108 @@
+PUPPETEER VOOR WINDOWS - testversie 15 (25 december 2026)
+
+STARTEN
+Dubbelklik op Puppeteer.exe. De map Puppeteer-PC moet naast de map "disc" en
+naast EBOOT.elf staan.
+De eerste keer werkt je pc een paar minuten extra op de achtergrond: dan zet hij de effecten van
+alle levels klaar (de lijst staat in de map "shaders"). Dat wordt bewaard in "opslag\shaders",
+zodat het de volgende keer meteen klaarstaat.
+
+BESTUREN
+Een controller aansluiten is genoeg: Xbox, PlayStation 4 (DualShock 4), PlayStation 5
+(DualSense) en de meeste andere. Daarvoor moet SDL2.dll naast Puppeteer.exe staan.
+
+Met muis en toetsenbord:
+  Z Q S D of pijltjes   lopen en bukken (op een QWERTY-toetsenbord: W A S D)
+  Spatie                springen (kruisje)
+  Muis bewegen          het vriendje vliegt naar waar je wijst
+  Linkermuisknop        knippen (vierkantje)
+  Rechtermuisknop, E    onderzoeken (R2)
+  Shift links           rollen (L2)
+  Muiswiel, 1 en 2      ander hoofd kiezen
+  Wieltje indrukken, 3  kracht van het hoofd
+  R / F                 driehoekje / rondje
+  A (QWERTY: Q)         L1
+  Ctrl links            R1
+  I J K L               het vriendje zonder muis
+  Enter                 filmpje overslaan
+  Escape                pauze, en in een menu terug
+  F9 / F10              4 seconden meten / Debug Mode
+In het pauzemenu en in Debug Mode wijs je met de muis aan en klik je. In andere menu's:
+pijltjes om te lopen, linkermuisknop of spatie is kiezen, rechtermuisknop of Escape is terug.
+Spel sluiten: Alt+F4, of Debug Mode, Quit game.
+
+Liever andere toetsen of knoppen? Pauze, Debug Mode, Controls. Daar kies je elke toets en elke
+controllerknop zelf, en zet je de muis sneller of trager. Bij "Layout: classic" krijg je de
+toetsen van testversie 11 terug.
+
+DEBUG MODE
+Pauzeer het spel en kies onderaan "Debug Mode", of druk op F10. Zolang het menu open is
+staat het spel stil. Kruisje kiest, rondje gaat terug, driehoekje verbergt het menu en
+START sluit het.
+  Graphics            resolutie, 60 beelden per seconde, volledig scherm
+  Controls            muis, toetsen en controllerknoppen
+  Language            menu in het Engels of in het Nederlands
+  Kutaro              onsterfelijk, vliegen, alle krachten, snelheid, springen
+  Heads               elk hoofd opzetten
+  Time                stilzetten, beeld voor beeld, slow motion, snel
+  Free camera         rondvliegen door de scene
+  Studio              modellen los bekijken, met lampen en draadmodel
+  Texture viewer      alle texturen die op dat moment geladen zijn
+  Render layers       kleur, relief, licht enz. los bekijken, HUD uit
+  Spawn items         sterren en andere dingen neerzetten
+  Levels              naar de volgende scene springen
+  All game values     519 waarden van de makers, live aan te passen
+  Custom script       voert scrap.lua uit (zelf naast Puppeteer.exe zetten)
+Het menu staat in het Engels. Liever Nederlands? Kies "Language" en druk naar rechts. Dat
+wordt onthouden (TAAL=nl in Puppeteer.ini).
+Modellen komen in de map "studio" (OBJ, te openen in Blender), texturen in "texturen" (PNG).
+Let op: wat je met Debug Mode doet kan in je save terechtkomen. De eerste keer dat je het
+menu opent in een sessie, komt er een kopie van je save in "opslag\savedata-voor-debug".
+De laatste tien kopieen blijven staan, met datum en uur.
+
+BEELDKWALITEIT
+Pauze, Debug Mode, Graphics. Alles werkt meteen en wordt onthouden.
+  Resolution          720p (PS3), 1080p, 1440p of 4K
+  Frames per second   60 of 30. Het spel zelf rekent altijd op 30, zoals op de PS3. Bij 60
+                      maakt je videokaart er telkens een beeld tussen. Zo beweegt alles
+                      vloeiender en blijft het spel even snel lopen.
+  Full screen         aan of uit
+  Theatre lighting    het nieuwe licht: off, nice of ultra. Lichtbundels uit de lampen van het
+                      spel, zachte schaduwen, weerkaatst licht en gloed. Dit vraagt het meest
+                      van je videokaart. Werkt alleen met Anti-aliasing op GPU of off.
+  Anti-aliasing       op de videokaart (snelst), op de processor (zoals op de PS3) of uit
+  Textures            PS3 (origineel) of HD (alleen met de texturen-hd-bestanden)
+Hapert het? Zet eerst Theatre lighting op nice of off, dan de resolutie lager en daarna de
+beelden per seconde op 30.
+
+TEXTUREN
+Het spel gebruikt weer gewoon de originele texturen. De bestanden texturen-hd-1, -2 en -3.pak
+mag je weggooien (dat maakt 850 MB vrij).
+
+Zelf een textuur maken:
+  1. Debug Mode, Texture viewer: kies een textuur, open hem groot en druk op kruisje.
+     Hij komt als PNG in de map "texturen".
+  2. Bewerk hem in een tekenprogramma. Groter maken mag, met dezelfde verhouding.
+  3. Zet hem in een map "texturen-eigen" naast Puppeteer.exe. Laat de 16 letters en
+     cijfers in de bestandsnaam staan: daaraan herkent het spel de textuur.
+  4. Start het spel opnieuw.
+Weg ermee? Haal het bestand uit de map.
+
+LADEN
+De logo's bij de start en het dichte gordijn bij het laden lopen nu sneller. Liever zoals op de PS3?
+Zet LADEN=gewoon in Puppeteer.ini.
+
+INSTELLINGEN
+Dezelfde instellingen staan in Puppeteer.ini, te openen met Kladblok.
+
+WERKT ER IETS NIET?
+Stuur Puppeteer-log.txt uit deze map. Daarin staat ook hoe snel het liep.
+
+HAPERT HET OP EEN BEPAALDE PLEK?
+Druk daar op F9 en speel gewoon door. Na 4 seconden hoor je een geluidje: dan staat er
+een meting in Puppeteer-meting-1.txt (daarna -2 en -3). Daaraan zie ik wat er traag is.
+Loopt het ergens 10 seconden lang traag, dan gebeurt dat een keer vanzelf.
+
+GOED OM TE WETEN
+- Je spelbestanden worden alleen gelezen. Alles wat het spel bewaart komt in "opslag".
+- Dit is voor jezelf: in Puppeteer.exe zit omgezette code van het spel. Niet delen of online zetten.

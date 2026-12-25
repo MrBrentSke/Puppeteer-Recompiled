@@ -1,0 +1,1 @@
+cd /tmp/ft; I="-I/home/claude/pup/ce/runtime/spu -I/home/claude/pup/ce/include -w"; F="-O2 -msse4.1 -mavx2 -mfma -fno-strict-aliasing -fwrapv"; clang $F $I -D'N(x)=E_##x' -c exact.c -o e.o && clang $F $I -DSPU_FLOAT_RZ_X86 -D'N(x)=R_##x' -c exact.c -o r.o && clang $F $I t.c e.o r.o -o t -lm; ./t $1

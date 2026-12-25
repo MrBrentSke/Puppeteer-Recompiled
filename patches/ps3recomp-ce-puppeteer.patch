@@ -1,0 +1,3090 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f6ee764..cf10e36 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -308,6 +308,10 @@ if(NOT WIN32 OR PS3RECOMP_PAD_SDL2)
+             if(MSVC)
+                 target_link_options(ps3recomp_runtime INTERFACE "/DELAYLOAD:SDL2.dll")
+                 target_link_libraries(ps3recomp_runtime INTERFACE delayimp)
++            elseif(MINGW OR CMAKE_CXX_COMPILER_TARGET MATCHES "windows-gnu")
++                # lld; needs a short import library (llvm-dlltool makes one)
++                target_link_options(ps3recomp_runtime INTERFACE "-Wl,--delayload=SDL2.dll")
++                target_link_libraries(ps3recomp_runtime INTERFACE delayimp)
+             endif()
+             message(STATUS "  SDL2:         found (input backend; XInput when SDL2.dll is missing)")
+         else()
+diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
+index 393c8b5..9e6bead 100644
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -201,6 +201,9 @@ static void* s_host_input_user;
+ static volatile int s_host_keyboard_last;   /* of the keyboard and the pad, the one touched last */
+ static volatile int s_host_pad0;            /* a real pad is on port 0 */
+ 
++/* A port that lets the player choose: a real pad's buttons (and its triggers) put through this first. */
++u16 (*g_pad_host_remap)(u16 buttons, u8* l2, u8* r2);
++
+ void cellPad_set_host_input(cellPad_host_input_fn fn, void* user)
+ {
+     s_host_input_user = user;
+@@ -435,6 +438,9 @@ static void pad_poll_keyboard(void)
+     u16 btns = 0;
+     for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++)
+         if (pad_key_down(map[i].vk)) btns |= map[i].btn;
++#ifdef _WIN32
++    if (pad_key_down(VK_SPACE)) btns |= CELL_PAD_CTRL_CROSS;
++#endif
+ #ifdef PAD_OSK_OWNS_KEYBOARD
+     if (s_osk_was_open) { s_held_from_osk = btns; s_osk_was_open = 0; }
+     s_held_from_osk &= btns;
+@@ -448,6 +454,10 @@ static void pad_poll_keyboard(void)
+     hs->analog_ly = (u8)((btns & CELL_PAD_CTRL_UP) ? 0 :
+                          (btns & CELL_PAD_CTRL_DOWN) ? 255 : 128);
+     hs->analog_rx = hs->analog_ry = 128;
++#ifdef _WIN32   /* I/J/K/L: the right stick */
++    hs->analog_rx = (u8)(pad_key_down('J') ? 0 : pad_key_down('L') ? 255 : 128);
++    hs->analog_ry = (u8)(pad_key_down('I') ? 0 : pad_key_down('K') ? 255 : 128);
++#endif
+     hs->trigger_l2 = (u8)((btns & CELL_PAD_CTRL_L2) ? 255 : 0);
+     hs->trigger_r2 = (u8)((btns & CELL_PAD_CTRL_R2) ? 255 : 0);
+ 
+@@ -1508,6 +1518,8 @@ static void pad_poll_sweep(void)
+     if (!s_pad_use_sdl) pad_poll_xinput();
+ #endif
+     pad_merge_hosts();
++    if (g_pad_host_remap && s_host_state[0].connected)
++        s_host_state[0].buttons = g_pad_host_remap(s_host_state[0].buttons, &s_host_state[0].trigger_l2, &s_host_state[0].trigger_r2);
+     if (s_host_input_fn) {
+         pad_poll_host_input();
+         return;
+@@ -1590,6 +1602,8 @@ void cellPad_poll(void)
+  * were fixed.) These used to be redeclared here with a 64-bit address
+  * parameter, which conflicts with the header now that it is included. */
+ 
++void (*g_pad_filter)(u32 port, s32* len, u16* button);   /* set by a port */
++
+ s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
+ {
+     { static int _once = 0;
+@@ -1779,9 +1793,11 @@ skip_inject: ;
+      *   echo 0x4000 > pad.txt    # CROSS
+      *   echo 0x0040 4 > pad.txt  # DOWN for 4 reports (menus auto-repeat a
+      *                            # long hold; the default is 40)
++     *   echo 0 30 255 128 > pad.txt  # left stick right for 30 reports
+      */
+     { static int s_pf = -1; static char pf_path[512];
+       static unsigned held_mask = 0; static int held_n = 0;
++      static int held_lx = 128, held_ly = 128;
+       if (s_pf < 0) { const char* e = getenv("PAD_FILE");
+                       s_pf = (e && *e) ? 1 : 0;
+                       if (s_pf) { strncpy(pf_path, e, sizeof pf_path - 1); pf_path[sizeof pf_path - 1] = 0; } }
+@@ -1799,8 +1815,12 @@ skip_inject: ;
+                       char* rest;
+                       unsigned m = (unsigned)strtoul(buf, &rest, 0);
+                       int n = (int)strtol(rest, 0, 0);
+-                      if (m) { held_mask = m; held_n = n > 0 ? n : 40;
+-                               printf("[cellPad] PAD_FILE press 0x%04X\n", m); fflush(stdout); }
++                      long lx = strtol(rest, &rest, 0) ? strtol(rest, &rest, 0) : 0;
++                      long ly = lx > 0 ? strtol(rest, &rest, 0) : 0;
++                      if (m || lx > 0) { held_mask = m; held_n = n > 0 ? n : 40;
++                               held_lx = lx > 0 ? (int)(lx & 0xFF) : 128;
++                               held_ly = ly > 0 ? (int)(ly & 0xFF) : 128;
++                               printf("[cellPad] PAD_FILE press 0x%04X stick %d,%d\n", m, held_lx, held_ly); fflush(stdout); }
+                   }
+                   fclose(f);
+                   if (held_n > 0) { FILE* w = fopen(pf_path, "wb"); if (w) fclose(w); }
+@@ -1809,7 +1829,9 @@ skip_inject: ;
+           if (held_n > 0) {
+               if (data->len > 0) held_n--;
+               data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] |= (u16)(held_mask & 0xFF);
+-              data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] |= (u16)((held_mask >> 8) & 0xFF); }
++              data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] |= (u16)((held_mask >> 8) & 0xFF);
++              hs->analog_lx = (u8)held_lx; hs->analog_ly = (u8)held_ly; }
++          /* else: whatever the host has -- the sweep sets it afresh */
+       } }
+ 
+     /* Analog sticks */
+@@ -1952,6 +1974,10 @@ skip_inject: ;
+     }  /* end connected block */
+ 
+ emit:
++    /* The port's own menus (a debug menu over the game): sees every packet
++     * before the title does and may change it. button[2..7] hold the digital
++     * halves and the sticks. */
++    if (g_pad_filter) g_pad_filter(port_no, &data->len, data->button);
+     /* A non-zero len means "here is a CHANGE packet" -- the constant is literally
+      * named CELL_PAD_LEN_CHANGE_DEFAULT. Hardware reports len = 0 once the port
+      * has nothing new, and titles DRAIN on that: The Simpsons Arcade Game's
+diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
+index 86bf5d0..d5bcc80 100644
+--- a/libs/spurs/cellSpurs.c
++++ b/libs/spurs/cellSpurs.c
+@@ -2995,6 +2995,7 @@ static struct {
+ 
+ static void jc_dump_commands(const char* tag, u32 ea, int max_words)
+ {
++    { static int n = 0; if (!PS3_LOG_FIRST(n, 100)) return; }
+     printf("[cellSpurs] %s chain@0x%08X commands:", tag, ea);
+     for (int i = 0; i < max_words; i++) {
+         u64 cmd = vm_read64(ea + (u32)i * 8);
+@@ -3032,8 +3033,8 @@ s32 _cellSpursJobChainAttributeInitialize(u32 jmRevision, u32 sdkRevision, u64 a
+     vm_write32((u32)attr_ea + JCATTR_MAX_SIZE_D, 0);
+     vm_write32((u32)attr_ea + JCATTR_INIT_SPU,   0);
+     vm_write32((u32)attr_ea + JCATTR_NAME,       0);
+-    printf("[cellSpurs] _JobChainAttributeInitialize(attr=0x%08X entry=0x%08X sizeDesc=%u maxGrab=%u maxCont=%u)\n",
+-           (u32)attr_ea, (u32)entry_ea, sizeJobDescriptor, maxGrabbedJob, maxContention);
++    { static int _lf = 0; if (PS3_LOG_FIRST(_lf, 200)) printf("[cellSpurs] _JobChainAttributeInitialize(attr=0x%08X entry=0x%08X sizeDesc=%u maxGrab=%u maxCont=%u)\n",
++           (u32)attr_ea, (u32)entry_ea, sizeJobDescriptor, maxGrabbedJob, maxContention); }
+     return CELL_OK;
+ }
+ 
+@@ -3041,8 +3042,8 @@ s32 cellSpursJobChainAttributeSetName(u64 attr_ea, u64 name_ea)
+ {
+     if (!attr_ea) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
+     vm_write32((u32)attr_ea + JCATTR_NAME, (u32)name_ea);
+-    printf("[cellSpurs] JobChainAttributeSetName(attr=0x%08X, \"%s\")\n",
+-           (u32)attr_ea, name_ea ? (const char*)(vm_base + (u32)name_ea) : "-");
++    { static int _lf = 0; if (PS3_LOG_FIRST(_lf, 200)) printf("[cellSpurs] JobChainAttributeSetName(attr=0x%08X, \"%s\")\n",
++           (u32)attr_ea, name_ea ? (const char*)(vm_base + (u32)name_ea) : "-"); }
+     return CELL_OK;
+ }
+ 
+@@ -3083,7 +3084,8 @@ static s32 jc_register(u32 jc_ea, u32 entry_ea, u16 size_desc, u16 max_grab,
+  * SPUs the table allows. */
+ static void jc_set_priority(u32 jc_ea, u32 prio_ea)
+ {
+-    if (!prio_ea || prio_ea >= 0x10000000u) return;   /* same bound as the entry dumps */
++    /* In the title's data, its heap, or an attribute on a PPU stack (0xD0000000 up). */
++    if (!prio_ea || prio_ea >= 0xE0000000u) return;
+     u8 mask = 0;
+     for (int i = 0; i < 8; i++)
+         if (*(vm_base + prio_ea + (u32)i)) mask |= (u8)(1u << i);
+@@ -3123,9 +3125,9 @@ s32 cellSpursCreateJobChainWithAttribute(u64 spurs_ea, u64 jc_ea, u64 attr_ea)
+         }
+         if (_n <= 3) _n++;
+     }
+-    printf("[cellSpurs] CreateJobChainWithAttribute(jc=0x%08X entry=0x%08X sizeDesc=%u maxGrab=%u name=\"%s\")\n",
++    { static int _lf = 0; if (PS3_LOG_FIRST(_lf, 200)) printf("[cellSpurs] CreateJobChainWithAttribute(jc=0x%08X entry=0x%08X sizeDesc=%u maxGrab=%u name=\"%s\")\n",
+            (u32)jc_ea, entry, sd_mg >> 16, sd_mg & 0xFFFFu,
+-           name_ea ? (const char*)(vm_base + name_ea) : "-");
++           name_ea ? (const char*)(vm_base + name_ea) : "-"); }
+ 
+     s32 rc = jc_register((u32)jc_ea, entry, (u16)(sd_mg >> 16), (u16)(sd_mg & 0xFFFFu),
+                          "CreateJobChainWithAttribute");
+@@ -3257,6 +3259,7 @@ static void jc_run_one_job(u32 job_ea, int idx, u32 size_desc)
+ #define MAX_JOBGUARDS 32
+ static struct {
+     u32 ea;          /* guest CellSpursJobGuard address (128-byte aligned) */
++    u32 chain_ea;    /* the job chain it was initialised for              */
+     u32 count;       /* notifications still outstanding                    */
+     u32 reset;       /* value to restore when autoReset is set             */
+     u32 pending;     /* notifications received, not yet consumed        */
+@@ -3281,7 +3284,7 @@ static int jg_find(u32 ea)
+ s32 cellSpursJobGuardInitialize(u64 jc_ea, u64 guard_ea, u32 notify_count,
+                                 u32 request_spu_count, u32 auto_reset)
+ {
+-    (void)jc_ea; (void)request_spu_count;
++    (void)request_spu_count;
+     u32 ea = (u32)guard_ea;
+     if (!ea) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
+ 
+@@ -3291,6 +3294,7 @@ s32 cellSpursJobGuardInitialize(u64 jc_ea, u64 guard_ea, u32 notify_count,
+     if (i >= MAX_JOBGUARDS) return CELL_SPURS_TASK_ERROR_AGAIN;
+ 
+     s_jobguards[i].ea         = ea;
++    s_jobguards[i].chain_ea   = (u32)jc_ea;
+     s_jobguards[i].count      = notify_count;
+     s_jobguards[i].reset      = notify_count;
+     s_jobguards[i].pending    = 0;
+@@ -3350,6 +3354,7 @@ s32 cellSpursJobGuardReset(u64 guard_ea)
+  * chain then gives up this pass rather than spinning the walker thread
+  * forever). An unknown guard opens immediately -- a chain guarded by something
+  * we never saw initialised must not deadlock the walker. */
++static int jg_chain_shut_down(u32 guard_ea);   /* the guard's chain has been shut down */
+ static int jg_wait(u32 ea)
+ {
+     int i = jg_find(ea);
+@@ -3363,8 +3368,17 @@ static int jg_wait(u32 ea)
+      * has been notified before keeps the full 20 s. */
+     static long first_ms = -1;
+     if (first_ms < 0) { const char* e = getenv("SPURS_GUARD_FIRST_MS"); first_ms = e ? atol(e) : 200; }
++    /* A notified guard has no time limit unless the chain is walked on the PPU
++     * (SPURS_JC_SYNC): an idle service chain (an audio graph with nothing to
++     * mix) must still be there after 20 s. Shutting the chain down ends the
++     * wait at once -- Puppeteer shuts its "soc-job" chain down after every DSP
++     * module it registers, and each Join took the full 20 s. */
++    static int sync = -1;
++    if (sync < 0) { const char* e = getenv("SPURS_JC_SYNC"); sync = (e && *e && *e != '0') ? 1 : 0; }
+     const int spins = s_jobguards[i].ever_notified ? 20000 : (int)first_ms;
+-    for (int spin = 0; spin < spins; spin++) {     /* 1 ms each */
++    for (int spin = 0; (s_jobguards[i].ever_notified && !sync) || spin < spins;
++         spin += spin < spins) {     /* 1 ms each */
++        if (jg_chain_shut_down(ea)) return 0;
+         if (s_jobguards[i].pending >= s_jobguards[i].reset) {
+             /* Consume exactly one release worth of credits, so notifies that
+              * arrived during the previous lap still count. */
+@@ -3534,6 +3548,27 @@ static void jc_walk_begin(int slot, int pass)
+         jc_stop(slot, s_jobchains[slot].entry_ea, 0, 0, 0);
+ }
+ 
++/* JOBLIST command: the address of a CellSpursJobList {be u32 numJobs; be u32
++ * sizeOfJob; be u64 eaJobList} -- an array of numJobs descriptors sizeOfJob
++ * bytes apart. Puppeteer hands all its Edge geometry and its culling to its
++ * chains this way; skipped, no command-buffer hole was ever filled and the RSX
++ * parked at the first one. Returns the job count (0 = malformed or empty). */
++static u32 jc_joblist(u32 cmd_ea, u32* first, u32* stride)
++{
++    const u32 ea = cmd_ea & ~7u, n = vm_read32(ea);
++    *stride = vm_read32(ea + 4);
++    *first  = (u32)vm_read64(ea + 8);
++    if (!n) return 0;
++    if (n > 65536 || !*first || *stride < 64 || *stride > 1024 || (*stride & 63)) {
++        static int _n = 0;
++        if (PS3_LOG_FIRST(_n, 8))
++            printf("[cellSpurs] JOBLIST 0x%08X malformed: num=%u size=%u ea=0x%08X -- skipped\n",
++                   ea, n, *stride, *first);
++        return 0;
++    }
++    return n;
++}
++
+ /* Walk a chain's command stream from where it stands, and leave it on the
+  * command it stopped at: the job manager keeps a chain's program counter
+  * between runs, and a Run carries on from it rather than starting over.
+@@ -3619,8 +3654,20 @@ static void jc_execute(int slot)
+             }
+             pc += 8; continue;
+         }
++        if (op == 6) {                                    /* JOBLIST */
++            u32 first, stride; const u32 n = jc_joblist((u32)cmd, &first, &stride);
++            { extern u32 g_spurs_job_ls_handle; g_spurs_job_ls_handle = jc_ea; }
++            for (u32 k = 0; k < n; k++) {
++                if (s_jobchains[slot].shutdown_req) break;
++                const int idx = jobs++;
++                jc_run_one_job(first + k * stride, idx, stride);
++                jc_signal_done(jc_ea, idx);
++            }
++            if (n) idle = 0;
++            pc += 8; if (n) idle_pc = pc; continue;
++        }
+         /* NOP(0) / SYNC+LWSYNC(2, one virtual SPU: nothing to wait for) /
+-         * FLUSH(5) / JOBLIST(6, nested arrays TODO) / SET_LABEL */
++         * FLUSH(5) / SET_LABEL */
+         pc += 8;
+     }
+     jc_stop(slot, idle_pc, ret_pc, 0, 0);
+@@ -3652,7 +3699,7 @@ static void jc_execute(int slot)
+  * the title's thread.
+  * -----------------------------------------------------------------------*/
+ typedef struct { volatile int pending; } jc_run_t;
+-typedef struct { u32 job_ea, jc_ea, size_desc, spu; int idx; jc_run_t* run; } jc_job_item;
++typedef struct { u32 job_ea, jc_ea, size_desc, spu, mask; int idx; jc_run_t* run; } jc_job_item;
+ 
+ #define JC_POOL_QDEPTH 4096
+ static struct {
+@@ -3662,10 +3709,61 @@ static struct {
+     jc_job_item q[JC_POOL_QDEPTH];
+     unsigned    head, tail;
+     int         inited;
++    u32         spu_busy;    /* SPURS_JC_THREAD_PAR: SPU numbers that run a job now */
+ } s_jcpool;
+ 
++/* SPURS_JC_THREAD_PAR=<n>: the default walk (every chain on a thread of its own,
++ * jc_thread) with its JOB and JOBLIST commands spread over n pool workers, like
++ * the SPUs take them. A walker that waits at a SYNC runs queued jobs itself
++ * meanwhile. Jobs that run at the same time see different SPU numbers, and a job
++ * only gets one its chain's priority table allows (jc_set_priority): an Edge
++ * job on any other SPU has no output ring and its draw stays empty. Puppeteer
++ * hands all its Edge geometry to one JOBLIST: one after another they took 70 ms
++ * of a dungeon frame. 0 = off, -1 = not yet read. */
++static int s_jc_thread_par = -1;
++
+ static void jc_run_one_job(u32 job_ea, int idx, u32 size_desc);
+ 
++/* With the pool locked: the oldest queued job that can run now, with the SPU
++ * number it gets. Queued jobs are independent of each other (the walker waits at
++ * every ordering command), so one may overtake another. */
++static int jc_pool_take(jc_job_item* it)
++{
++    for (unsigned k = s_jcpool.head; k != s_jcpool.tail; k++) {
++        jc_job_item* q = &s_jcpool.q[k % JC_POOL_QDEPTH];
++        if (s_jc_thread_par > 0) {
++            const u32 can = q->mask & ~s_jcpool.spu_busy;
++            if (!can) continue;
++            u32 n = 0; while (!(can & (1u << n))) n++;
++            q->spu = n;
++            s_jcpool.spu_busy |= 1u << n;
++        }
++        *it = *q;
++        for (unsigned j = k; j != s_jcpool.head; j--) s_jcpool.q[j % JC_POOL_QDEPTH] = s_jcpool.q[(j - 1) % JC_POOL_QDEPTH];
++        s_jcpool.head++;
++        return 1;
++    }
++    return 0;
++}
++/* Called and left with the pool locked; the job itself runs unlocked. */
++static void jc_pool_run(const jc_job_item* it)
++{
++    JC_UNLOCK(&s_jcpool.m);
++    { extern u32 g_spurs_job_ls_handle; g_spurs_job_ls_handle = it->jc_ea; }
++    /* The job sees its chain's SPU number, as on the walker's own thread
++     * (jc_thread). */
++    { extern void spurs_job_set_spu_num(uint32_t n); spurs_job_set_spu_num(it->spu); }
++    jc_run_one_job(it->job_ea, it->idx, it->size_desc);
++    jc_signal_done(it->jc_ea, it->idx);       /* per job, as the inline walk does */
++    JC_LOCK(&s_jcpool.m);
++    if (s_jc_thread_par > 0) {
++        s_jcpool.spu_busy &= ~(1u << it->spu);
++        if (s_jcpool.head != s_jcpool.tail) JC_BROADCAST(&s_jcpool.cv_work);   /* one may have waited for this number */
++    }
++    it->run->pending--;
++    JC_BROADCAST(&s_jcpool.cv_done);
++}
++
+ #ifdef _WIN32
+ static DWORD WINAPI jc_pool_worker(LPVOID arg)
+ #else
+@@ -3673,23 +3771,11 @@ static void* jc_pool_worker(void* arg)
+ #endif
+ {
+     (void)arg;
++    JC_LOCK(&s_jcpool.m);
+     for (;;) {
+-        JC_LOCK(&s_jcpool.m);
+-        while (s_jcpool.head == s_jcpool.tail) JC_WAIT(&s_jcpool.cv_work, &s_jcpool.m);
+-        jc_job_item it = s_jcpool.q[s_jcpool.head++ % JC_POOL_QDEPTH];
+-        JC_UNLOCK(&s_jcpool.m);
+-
+-        { extern u32 g_spurs_job_ls_handle; g_spurs_job_ls_handle = it.jc_ea; }
+-        /* The job sees its chain's SPU number, as on the walker's own thread
+-         * (jc_thread). */
+-        { extern void spurs_job_set_spu_num(uint32_t n); spurs_job_set_spu_num(it.spu); }
+-        jc_run_one_job(it.job_ea, it.idx, it.size_desc);
+-        jc_signal_done(it.jc_ea, it.idx);       /* per job, as the inline walk does */
+-
+-        JC_LOCK(&s_jcpool.m);
+-        it.run->pending--;
+-        JC_BROADCAST(&s_jcpool.cv_done);
+-        JC_UNLOCK(&s_jcpool.m);
++        jc_job_item it;
++        while (!jc_pool_take(&it)) JC_WAIT(&s_jcpool.cv_work, &s_jcpool.m);
++        jc_pool_run(&it);
+     }
+     return 0;
+ }
+@@ -3718,23 +3804,25 @@ static void jc_spawn(
+ 
+ static void jc_pool_init(int workers)
+ {
++    static volatile long once;      /* two PPU threads can start their first chain together */
+     if (s_jcpool.inited) return;
+-    s_jcpool.inited = 1;
++    if (_InterlockedCompareExchange(&once, 1, 0) != 0) { while (!*(volatile int*)&s_jcpool.inited) Sleep(1); return; }
+     JC_MUTEX_INIT(&s_jcpool.m);
+     JC_COND_INIT(&s_jcpool.cv_work);
+     JC_COND_INIT(&s_jcpool.cv_done);
+     if (workers < 1) workers = 1;
+     if (workers > 16) workers = 16;
++    _InterlockedExchange((volatile long*)&s_jcpool.inited, 1);
+     for (int i = 0; i < workers; i++) jc_spawn(jc_pool_worker, NULL, "job worker");
+     printf("[cellSpurs] SPURS_JC_ASYNC: %d job worker thread(s)\n", workers);
+ }
+ 
+-static void jc_async_enqueue(jc_run_t* run, u32 job_ea, u32 jc_ea, int idx, u32 size_desc, u32 spu)
++static void jc_async_enqueue(jc_run_t* run, u32 job_ea, u32 jc_ea, int idx, u32 size_desc, u32 spu, u32 mask)
+ {
+     JC_LOCK(&s_jcpool.m);
+     while (s_jcpool.tail - s_jcpool.head >= JC_POOL_QDEPTH) JC_WAIT(&s_jcpool.cv_done, &s_jcpool.m);
+     jc_job_item* it = &s_jcpool.q[s_jcpool.tail++ % JC_POOL_QDEPTH];
+-    it->job_ea = job_ea; it->jc_ea = jc_ea; it->size_desc = size_desc; it->spu = spu; it->idx = idx; it->run = run;
++    it->job_ea = job_ea; it->jc_ea = jc_ea; it->size_desc = size_desc; it->spu = spu; it->mask = mask; it->idx = idx; it->run = run;
+     run->pending++;
+     JC_SIGNAL(&s_jcpool.cv_work);
+     JC_UNLOCK(&s_jcpool.m);
+@@ -3743,7 +3831,11 @@ static void jc_async_enqueue(jc_run_t* run, u32 job_ea, u32 jc_ea, int idx, u32
+ static void jc_async_barrier(jc_run_t* run)
+ {
+     JC_LOCK(&s_jcpool.m);
+-    while (run->pending > 0) JC_WAIT(&s_jcpool.cv_done, &s_jcpool.m);
++    while (run->pending > 0) {
++        jc_job_item it;
++        if (s_jc_thread_par > 0 && jc_pool_take(&it)) { jc_pool_run(&it); continue; }
++        JC_WAIT(&s_jcpool.cv_done, &s_jcpool.m);
++    }
+     JC_UNLOCK(&s_jcpool.m);
+ }
+ 
+@@ -3753,6 +3845,8 @@ static void jc_execute_async(int slot)
+ {
+     const u32 jc_ea = s_jobchains[slot].jc_ea, size_desc = s_jobchains[slot].size_desc;
+     const u32 spu = jc_spu_for(slot);
++    const u32 mask = s_jobchains[slot].spu_mask ? s_jobchains[slot].spu_mask : 1u;
++    { static u8 said[MAX_JOBCHAINS]; if (!said[slot]) { said[slot] = 1; fprintf(stderr, "[cellSpurs] chain 0x%08X spreads over SPUs 0x%02X (table %s)\n", jc_ea, mask, s_jobchains[slot].spu_mask ? "from the title" : "missing"); } }
+     jc_run_t run; run.pending = 0;
+     u32 pc = s_jobchains[slot].pc, ret_pc = s_jobchains[slot].ret_pc;
+     u32 idle_pc = pc;    /* the first command since the last job */
+@@ -3770,7 +3864,7 @@ static void jc_execute_async(int slot)
+         u32 ext = (u32)(cmd & 127);
+ 
+         if (cmd != 0 && op == 0) {                                   /* JOB */
+-            jc_async_enqueue(&run, (u32)(cmd & ~7ull), jc_ea, jobs++, size_desc, spu);
++            jc_async_enqueue(&run, (u32)(cmd & ~7ull), jc_ea, jobs++, size_desc, spu, mask);
+             idle = 0;
+             pc += 8; idle_pc = pc; continue;
+         }
+@@ -3807,8 +3901,15 @@ static void jc_execute_async(int slot)
+                 pc += 8; continue;
+             }
+         }
++        if (op == 6) {                                                /* JOBLIST */
++            u32 first, stride; const u32 n = jc_joblist((u32)cmd, &first, &stride);
++            for (u32 k = 0; k < n; k++)
++                jc_async_enqueue(&run, first + k * stride, jc_ea, jobs++, stride, spu, mask);
++            if (n) idle = 0;
++            pc += 8; if (n) idle_pc = pc; continue;
++        }
+         if (op == 2 || op == 5) jc_async_barrier(&run);               /* SYNC / LWSYNC / FLUSH */
+-        pc += 8;                                                      /* NOP / JOBLIST / SET_LABEL */
++        pc += 8;                                                      /* NOP / SET_LABEL */
+     }
+     jc_async_barrier(&run);
+     jc_stop(slot, idle_pc, ret_pc, 0, 0);
+@@ -3949,7 +4050,9 @@ static DWORD WINAPI jc_thread(LPVOID p)
+ {
+     const int slot = (int)(intptr_t)p;
+     ps3_thread_name("spurs jc %d", slot);
+-    jc_walk(slot);
++    if (s_jc_thread_par > 0) jc_thread_par(p);
++    else jc_walk(slot);
++    { extern void spu_job_thread_end(void); spu_job_thread_end(); }
+     return 0;
+ }
+ 
+@@ -3999,8 +4102,8 @@ static s32 jc_start(u64 jc_ea, const char* who)
+           if (jl) fprintf(stderr, "[jc] %s #%d jc=0x%08X running=%ld\n", who, s_jobchains[i].run_count,
+                           (u32)jc_ea, (long)s_jobchains[i].running); }
+         if (s_jobchains[i].run_count <= 3) {
+-            printf("[cellSpurs] %s(jc=0x%08X) run#%d entry=0x%08X\n",
+-                   who, (u32)jc_ea, s_jobchains[i].run_count, s_jobchains[i].entry_ea);
++            { static int _lf = 0; if (PS3_LOG_FIRST(_lf, 200)) printf("[cellSpurs] %s(jc=0x%08X) run#%d entry=0x%08X\n",
++                   who, (u32)jc_ea, s_jobchains[i].run_count, s_jobchains[i].entry_ea); }
+             jc_dump_commands(who, s_jobchains[i].entry_ea, 16);
+         }
+         if (s_off || !s_jobchains[i].entry_ea) return CELL_OK;
+@@ -4039,8 +4142,10 @@ static s32 jc_start(u64 jc_ea, const char* who)
+             }
+             return CELL_OK;
+         }
++        if (s_jc_thread_par < 0) { const char* e = getenv("SPURS_JC_THREAD_PAR"); s_jc_thread_par = e ? atoi(e) : 0; }
++        if (s_jc_thread_par > 0) jc_pool_init(s_jc_thread_par);
+         if (_InterlockedCompareExchange(&s_jobchains[i].running, 1, 0) == 0) {
+-            HANDLE th = CreateThread(NULL, 1u << 20, jc_thread, (LPVOID)(intptr_t)i, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
++            HANDLE th = CreateThread(NULL, s_jc_thread_par > 0 ? 8u << 20 : 1u << 20, jc_thread, (LPVOID)(intptr_t)i, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+             if (th) CloseHandle(th);
+             else s_jobchains[i].running = 0;
+         } else {
+@@ -4075,6 +4180,16 @@ s32 cellSpursRunJobChain(u64 jc_ea)
+  * Found in Tokyo Jungle, whose sound engine shuts its chain down during init
+  * and then reports "failed to recv data from SPU" when the handshake does not
+  * complete. */
++static int jg_chain_shut_down(u32 guard_ea)
++{
++    const int g = jg_find(guard_ea);
++    if (g < 0) return 0;
++    for (int i = 0; i < MAX_JOBCHAINS; i++)
++        if (s_jobchains[i].jc_ea && s_jobchains[i].jc_ea == s_jobguards[g].chain_ea)
++            return s_jobchains[i].shutdown_req != 0;
++    return 0;
++}
++
+ s32 cellSpursShutdownJobChain(u64 jc_ea)
+ {
+     static int _n = 0;
+@@ -4225,7 +4340,7 @@ enum { SQ_POP = 0x00, SQ_PUSH = 0x04, SQ_SIZE = 0x08, SQ_DEPTH = 0x0C, SQ_BUF =
+ static int sq_libsre(void)
+ {
+     static int on = -1;
+-    if (on < 0) { const char* e = getenv("SPURS_QUEUE_LIBSRE"); on = e && *e == '1'; }
++    if (on < 0) { const char* e = getenv("SPURS_QUEUE_LIBSRE"); on = e ? (*e == '1' ? 1 : *e == '2' ? 2 : 0) : 0; }
+     return on;
+ }
+ static int32_t sq_norm(u32 w) { return (int32_t)w < 0 ? (int32_t)~w : (int32_t)w; }
+@@ -4274,9 +4389,25 @@ static void sq_wake(u32 q, int task, u32 wid, const char* why)
+     else fprintf(stderr, "[spurs-queue] q=0x%08X: waiter without a taskset (wid %u) -- not woken\n", q, wid);
+ }
+ 
++/* A blocking queue call on the PPU waits for an SPU task that is a few tens of
++ * microseconds from done. It slept 1 ms after 64 looks; on Windows that is 1.5 ms,
++ * and the SPU tasks then waited for the PPU in turn: Puppeteer's physics thread
++ * does some 40 such calls one after another in a frame, 60 ms of an 80 ms frame.
++ * So: look for up to 3 ms (SPURS_QUEUE_YIELD_US), giving way to other threads,
++ * and only then sleep. */
+ static void sq_backoff(unsigned* spins)
+ {
+-    if (++*spins < 64) SwitchToThread(); else Sleep(1);
++    static SPURS_JOB_TLS LARGE_INTEGER t0;
++    static long long limit = -1;
++    if (++*spins < 64) { SwitchToThread(); return; }
++    if (limit < 0) {
++        LARGE_INTEGER f; QueryPerformanceFrequency(&f);
++        const char* e = getenv("SPURS_QUEUE_YIELD_US");
++        limit = f.QuadPart * (e ? atoll(e) : 3000) / 1000000;
++    }
++    LARGE_INTEGER now; QueryPerformanceCounter(&now);
++    if (*spins == 64) t0 = now;
++    if (now.QuadPart - t0.QuadPart < limit) SwitchToThread(); else Sleep(1);
+ }
+ 
+ /* Lock-free look at the counts: 1 when the queue (as seen now) has room
+@@ -4404,6 +4535,10 @@ static s32 spurs_queue_pop_body_sdk(u64 queue_ea, u64 data_ea, u32 isPeek, u32 i
+ s32 cellSpursQueuePopBody(u64 queue_ea, u64 data_ea, u32 isBlocking, u32 isBlocking6)
+ {
+     if (sq_libsre()) {
++        /* SPURS_QUEUE_LIBSRE=2: the SDK's argument order, isPeek in r5 and
++         * isBlocking in r6 (Puppeteer's physics thread passes 0, 1: with r5
++         * taken as the flag its pop never waited and it used an empty entry). */
++        if (sq_libsre() == 2 && !isBlocking) isBlocking = isBlocking6;
+         const s32 rc = sq_pop((u32)queue_ea, (u32)data_ea, isBlocking);
+         static unsigned n = 0;
+         if (n < 24 || (rc == 0 && n < 200)) { n++;
+diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
+index 107848c..f4b31c9 100644
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -192,6 +192,27 @@ static volatile int s_flip_direct_pending = 0;
+  * second to build its next frame here, then queues the flip, and a beat in
+  * between that reported a flip made it take the new one for done. It then
+  * rebuilt the command segment the walker was still waiting in. */
++/* GCM_FLIP_STATUS_STRICT=1: the flip status as libgcm keeps it -- WAITING only
++ * through cellGcmResetFlipStatus, DONE when a flip completes, already when that
++ * vblank's handler runs. By default a flip *request* sets WAITING too, and a
++ * newer request keeps a completed flip from being reported. Puppeteer's vblank
++ * handler polls the status and then steps a label the RSX waits on (2 -> 1 ->
++ * 0, two vblanks a frame); with the next frame's flip already requested it
++ * never saw DONE and the label stayed at 2 for good. */
++static int gcm_flip_status_strict(void)
++{
++    static int on = -1;
++    if (on < 0) { const char* e = getenv("GCM_FLIP_STATUS_STRICT"); on = e && *e == '1'; }
++    return on;
++}
++
++/* A flip the drain has executed that no beat has completed yet. For a host
++ * clock that lets a late frame through at once instead of on the next beat. */
++int cellGcm_flip_executed_waiting(void)
++{
++    return s_fifo_flips_reached != s_fifo_flips_completed || s_flip_direct_pending;
++}
++
+ static int gcm_flip_executed_take(void)
+ {
+     const u32 r = s_fifo_flips_reached;
+@@ -1074,7 +1095,7 @@ static void gcm_flip_adaptive_poll(void)
+     const u64 now = s_flip_clock();
+     FLIP_LOCK();
+     const int due = !s_flip_done_any || now - s_flip_done_ns >= GCM_FLIP_PERIOD_NS;
+-    const int complete = due && s_flip_status == CELL_GCM_FLIP_STATUS_WAITING && gcm_flip_executed_take();
++    const int complete = due && (gcm_flip_status_strict() || s_flip_status == CELL_GCM_FLIP_STATUS_WAITING) && gcm_flip_executed_take();
+     if (complete) { s_flip_tick_seq = s_flip_req_seq; s_flip_done_ns = now; s_flip_done_any = 1; }
+     FLIP_UNLOCK();
+     if (!complete) return;
+@@ -1267,6 +1288,9 @@ void ppu_gcm_pump(void)
+                if ((calls % 20000) == 0)
+                    fprintf(stderr, "[gcm-pump] calls=%u vblank=%u flip=%u vcount=%u%c",
+                            calls, nv, nf, s_vblank_count, 10); } }
++    if ((p & 2) && gcm_flip_status_strict()) {
++        FLIP_LOCK(); s_flip_status = CELL_GCM_FLIP_STATUS_DONE; FLIP_UNLOCK();
++    }
+     if ((p & 1) && s_vblank_handler_opd && g_ps3_guest_caller) {
+         ydkj_restore_handler_opd(s_vblank_handler_opd, s_vblank_handler_code);
+         g_ps3_guest_caller(s_vblank_handler_opd, (uint64_t)s_vblank_count,
+@@ -1281,7 +1305,7 @@ void ppu_gcm_pump(void)
+          * the flip handler, and hung with get == put on exactly that. Leave
+          * the newer flip WAITING for the next tick. */
+         FLIP_LOCK();
+-        if (s_flip_tick_seq == s_flip_req_seq)
++        if (!gcm_flip_status_strict() && s_flip_tick_seq == s_flip_req_seq)
+             s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
+         FLIP_UNLOCK();
+         if (s_flip_handler_opd && g_ps3_guest_caller) {
+@@ -1332,7 +1356,7 @@ void cellGcmTickFlip(void)
+     /* Same rule as cellGcm_request_tick: a flip still ahead of the drain has
+      * not happened yet. */
+     FLIP_LOCK();
+-    const int waiting = s_flip_status == CELL_GCM_FLIP_STATUS_WAITING && gcm_flip_executed_take();
++    const int waiting = (gcm_flip_status_strict() || s_flip_status == CELL_GCM_FLIP_STATUS_WAITING) && gcm_flip_executed_take();
+     if (waiting) { s_flip_tick_seq = s_flip_req_seq; s_last_flip_time = ps3_system_time_us(); }
+     FLIP_UNLOCK();
+     if (waiting) GCM_PENDING_SET(2);
+@@ -1667,6 +1691,22 @@ static void nv3089_blit(void)
+         if (!rok && s_nv3089.in_uv <= 0x00100010u && !s_nv3089.out_pt)
+             rsx_live_draw_note_resolve(sl, s_nv3089.in_off, dl, s_gcm2d.dst_offset);
+     }
++    /* A 1:1 copy of a colour target the draw engine keeps in a host image, into
++     * main memory (3 = A8R8G8B8, 4 = X8R8G8B8 in the scaled-image enum). */
++    { const u32 sf = s_nv3089.fmt & 0xFF;
++      if ((sf == 3u || sf == 4u) && !s_nv309e.active && rsx_draw_engine_enabled() &&
++          s_nv3089.ds_dx == 0x100000u && s_nv3089.dt_dy == 0x100000u &&
++          s_nv3089.src_dma != 0xFEED0001u && s_gcm2d.dst_dma == 0xFEED0001u) {
++          extern u8* vm_base;
++          const u32 u0 = (s_nv3089.in_uv & 0xFFFF) >> 4, v0 = (s_nv3089.in_uv >> 16) >> 4;
++          const u32 doff = s_gcm2d.dst_offset + out_y * dst_pitch + out_x * 4u;
++          const u32 dea = cellGcmResolveLocated(0, doff);
++          if (dea && cellGcmResolveLocated(0, doff + (out_h - 1u) * dst_pitch + out_w * 4u - 1u) &&
++              !gcm_rect_tiled(0, doff, dst_pitch, out_h) &&
++              rsx_draw_engine_copy_to_guest(s_nv3089.in_off + v0 * in_pitch + u0 * 4u, in_pitch,
++                                            out_w, out_h, vm_base + dea, dst_pitch))
++              return;
++      } }
+     /* Only the 32-bit colour formats are handled; anything else would need a
+      * per-format converter and is better skipped loudly than written wrong. */
+     u32 f = s_nv3089.fmt & 0xFF;
+@@ -2591,6 +2631,7 @@ void cellGcm_ref_on_poll(void)
+         SetEvent(s_gcm_kick_ev);       /* dry: ask the present thread to walk */
+ }
+ 
++static unsigned long long s_sema_wait_t0;   /* when the walker began waiting on the current acquire; 0: not waiting */
+ static uint64_t s_ft_sema_t0;          /* PS3_FTRACE: when the walker began waiting on the current acquire */
+ 
+ /* RSX_WALKER_PROF=<file>: an in-process sampling profile of the FIFO walker
+@@ -3655,6 +3696,9 @@ static void gcm_rsx_process_fifo_unlocked(void)
+                       if (recdbg && PS3_LOG_FIRST(sn, 12))
+                         fprintf(stderr, "[SEMA] m=0x%02X v=0x%08X off=0x%X\n", m, v, s_sema_offset); }
+                     /* PS3_FTRACE: an acquire this walker sat on is satisfied now. */
++                    /* A satisfied acquire ends the wait: the next frame's wait on the
++                     * same label must get its own GCM_SEMA_ACQUIRE_MS. */
++                    if (m == 0x68u && vm_read32(la) == v) s_sema_wait_t0 = 0;
+                     if (m == 0x68u && s_ft_sema_t0 && vm_read32(la) == v) {
+                         ps3_ft_span(PS3_FT_SEMA, 0, s_sema_offset, v, s_ft_sema_t0, ps3_ft_now());
+                         s_ft_sema_t0 = 0;
+@@ -3694,18 +3738,18 @@ static void gcm_rsx_process_fifo_unlocked(void)
+                  * <ms> on the same acquire it is consumed and said so. inFAMOUS 2
+                  * acquires a label its SPU lighting writes each frame: waiting
+                  * here is what orders the RSX's sampling after that write. */
+-                static u32 b_off, b_val; static unsigned long long b_t0;
++                static u32 b_off, b_val; unsigned long long* const b_t = &s_sema_wait_t0;
+                 extern unsigned long long ps3_ms_now(void);
+                 const unsigned long long now = ps3_ms_now();
+-                if (!b_t0 || b_off != s_sema_offset || b_val != v) { b_off = s_sema_offset; b_val = v; b_t0 = now; }
+-                if (!blk_ms || now - b_t0 < blk_ms) {
++                if (!*b_t || b_off != s_sema_offset || b_val != v) { b_off = s_sema_offset; b_val = v; *b_t = now; }
++                if (!blk_ms || now - *b_t < blk_ms) {
+                     if (PS3_FT_ON() && !s_ft_sema_t0) s_ft_sema_t0 = ps3_ft_now();
+                     sem_blocked = 1; break;
+                 }
+                 { static int tn; if (PS3_LOG_FIRST(tn, 12))
+-                    fprintf(stderr, "[SEMA] acquire off=0x%X == 0x%08X gave up after %u ms (label 0x%08X)\n",
++                    fprintf(stderr, "[SEMA] t=%llu acquire off=0x%X == 0x%08X gave up after %u ms (label 0x%08X)\n", now,
+                             s_sema_offset, v, blk_ms, vm_read32(la)); }
+-                b_t0 = 0;
++                *b_t = 0;
+             }
+         }
+                 }
+@@ -4329,13 +4373,20 @@ void cellGcm_fifo_recycle(u32 ctx_ea)
+     {
+         const unsigned long long t_start = ps3_ms_now();
+         unsigned long long t_progress = t_start, t_log = t_start;
++        u32 seen_get = s_fifo_getoff;
+         while (io_begin != 0xFFFFFFFFu &&
+                (s_fifo_back_jumps == back_jumps0 || g_gcm_fifo_drained_ea != begin)) {
+             const unsigned long long now = ps3_ms_now();
+             if (now - t_progress >= 20000 || now - t_start >= 120000) break;
+             if (GCM_RECYCLE_TAIL_PARKED()) { park_returned = 1; break; }
+             const u32 cur = g_gcm_fifo_drained_ea;
+-            if (cur != seen) { seen = cur; t_progress = now; }
++            /* Progress is the walker's own position too: a pass that ends at a
++             * flip leaves the drained EA where it was, so a ring of many small
++             * frames, one flip a tick, looked stalled for 20 s and was handed
++             * back with the walker still inside it (Puppeteer's boot: 1765
++             * frames in 2 MB; the title then overwrote what it was reading). */
++            const u32 get = *(volatile u32*)&s_fifo_getoff;
++            if (cur != seen || get != seen_get) { seen = cur; seen_get = get; t_progress = now; }
+             if (s_recdbg && now - t_log >= 1000) {
+                 t_log = now;
+                 fprintf(stderr, "[REC~] %llu ms: walker get=%08X put=%08X back_jumps=%u\n",
+@@ -4526,7 +4577,7 @@ static s32 gcm_flip_request(u32 bufferId, int in_fifo)
+     /* Flip requested but not yet shown: a subsequent cellGcmSetWaitFlip blocks
+      * until the present thread's cellGcmTickFlip marks it done (vsync). */
+     FLIP_LOCK();
+-    s_flip_status = CELL_GCM_FLIP_STATUS_WAITING;
++    if (!gcm_flip_status_strict()) s_flip_status = CELL_GCM_FLIP_STATUS_WAITING;
+     s_flip_req_seq++;
+     FLIP_UNLOCK();
+     /* cellGcmGetLastFlipTime is stamped where the flip completes (the vblank
+diff --git a/libs/video/rsx_d3d12_engine.c b/libs/video/rsx_d3d12_engine.c
+index 5b91511..45011a2 100644
+--- a/libs/video/rsx_d3d12_engine.c
++++ b/libs/video/rsx_d3d12_engine.c
+@@ -73,10 +73,10 @@
+ 
+ #define ENG_MAX_OBJECTS   4096
+ #define ENG_HELPER_CONSTANTS 8   /* the helper passes' root constants (b0) */
+-#define ENG_MAX_PIPES     4096
++#define ENG_MAX_PIPES     8192
+ #define ENG_MAX_RECORDS   8192
+ #define ENG_MAX_VIEWS     256
+-#define ENG_MAX_BLOBS     4096
++#define ENG_MAX_BLOBS     16384
+ #define ENG_MAX_SAMPLERS  256
+ #define ENG_MAX_BUFS      16384
+ /* Where a reservation in the stage starts. Texture uploads are copied out of
+@@ -114,6 +114,7 @@ typedef struct {
+     u32 w, h, mips, faces;      /* host pixels                           */
+     u32 gw, gh;                 /* guest pixels; w,h = gw,gh * the scale  */
+     int shadow;                 /* made for a depth-only pass: the shadow scale */
++    int fixed;                  /* made at the size asked for (g_rsx_target_fixed) */
+     D3D12_RESOURCE_STATES state;
+     int has_rtv, has_dsv;       /* RTV/DSV written at slot handle-1      */
+     int retired;
+@@ -163,6 +164,7 @@ typedef struct {
+  * does not divide it (EngPipeline.ps_plain, built on first use). As the
+  * Metal engine does (rsx_metal_backend.m, eng_obj_fx). */
+ static float s_scale = 1.0f;
++extern int g_rsx_target_fixed;               /* rsx_debug_view.h */
+ static u32 s_scale_min = 64;
+ extern volatile int g_rsx_display_reload;   /* rsx_draw_engine.c */
+ static u32 s_win_w, s_win_h;                 /* the window and swap chain */
+@@ -2831,8 +2833,8 @@ static u32 eng_color_target_create(void* user, rsx_be_format fmt, u32 w, u32 h,
+     (void)user;
+     if (!s_dev || !w || !h) return 0;
+     const DXGI_FORMAT df = eng_dxgi(fmt);
+-    const int shadow = s_next_shadow;
+-    const float fx = eng_target_fx(w, h, shadow);
++    const int shadow = g_rsx_target_fixed ? 0 : s_next_shadow;
++    const float fx = g_rsx_target_fixed ? 1.0f : eng_target_fx(w, h, shadow);
+     const u32 sw = fx != 1.0f ? sc_dimf(w, fx) : w, sh = fx != 1.0f ? sc_dimf(h, fx) : h;
+     D3D12_CLEAR_VALUE cv = {0}; cv.Format = df;
+     ID3D12Resource* t = make_texture(df, sw, sh, 1, 1, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+@@ -2842,6 +2844,7 @@ static u32 eng_color_target_create(void* user, rsx_be_format fmt, u32 w, u32 h,
+     if (!handle) return 0;
+     s_obj[handle - 1].gw = w; s_obj[handle - 1].gh = h;
+     s_obj[handle - 1].shadow = shadow;
++    s_obj[handle - 1].fixed = g_rsx_target_fixed;
+     eng_write_srv(handle, t, df, 1, 1, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
+     CALL(s_dev, CreateRenderTargetView, t, NULL, obj_rtv(handle));
+     s_obj[handle - 1].has_rtv = 1;
+@@ -3287,6 +3290,8 @@ static u32 eng_pipeline_create_locked(ID3DBlob* vs, ID3DBlob* ps, const char* vs
+ /* The engine may build pipelines on a worker thread as well as the walker;
+  * the blob cache and the table are shared, so one at a time. */
+ static ID3D12PipelineState* eng_pso(u32 pipeline, int cls);   /* below */
++static ID3D12PipelineState* eng_pso_for(u32 pipeline, int cls, int unscaled);
++extern __thread int g_rsx_pipe_warm;   /* rsx_draw_engine.c */
+ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_hlsl,
+                                const rsx_be_render_state* rs,
+                                const rsx_vertex_layout_plan* layout,
+@@ -3309,7 +3314,9 @@ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_h
+      * rare, are still built on first use. RSX_PSO_PREWARM=0: all on first use. */
+     { static int warm = -1;
+       if (warm < 0) { const char* e = getenv("RSX_PSO_PREWARM"); warm = !(e && e[0] == '0'); }
+-      if (h && warm) eng_pso(h, 2); }
++      if (h && warm) eng_pso(h, 2);
++      /* asked for ahead of the game: the build for a target at the guest size too */
++      if (h && warm && g_rsx_pipe_warm) eng_pso_for(h, 2, 1); }
+     return h;
+ }
+ 
+@@ -5852,6 +5859,7 @@ static void eng_present_stats(UINT interval, UINT flags)
+     }
+ }
+ 
++static double s_pres_due;                    /* rsx_present_due, for the present handed over */
+ static DWORD WINAPI eng_present_thread(LPVOID arg)
+ {
+     (void)arg;
+@@ -5859,6 +5867,7 @@ static DWORD WINAPI eng_present_thread(LPVOID arg)
+         WaitForSingleObject(s_pres_go, INFINITE);
+         if (s_pres_quit) break;
+         rsx_present_pace();
++        if (s_pres_due > 0.0) rsx_present_wait_due(s_pres_due);
+         const HRESULT hr = CALL(s_swap, Present, s_pres_interval, s_pres_flags);
+         eng_present_stats(s_pres_interval, s_pres_flags);
+         eng_vrr_track(s_pres_interval);
+@@ -5895,6 +5904,8 @@ static int eng_present_async(UINT interval, UINT flags)
+         if (!s_pres_thread) return 0;
+     }
+     s_pres_interval = interval; s_pres_flags = flags;
++    if (rsx_present_pair_on()) { s_pres_interval = 1; s_pres_flags = 0; }
++    s_pres_due = rsx_present_take_due();
+     ResetEvent(s_pres_done);
+     SetEvent(s_pres_go);
+     return 1;
+@@ -5949,7 +5960,7 @@ static void eng_read_display(void)
+ static int eng_read_vsync(void)
+ {
+     const char* v = getenv("RSX_VSYNC");
+-    return (v && *v) ? (atoi(v) ? 1 : 0) : 1;
++    return (v && *v) ? (atoi(v) == 1 ? 1 : 0) : 1;
+ }
+ 
+ /* g_rsx_display_reload (rsx_draw_engine.c): the settings page changed
+@@ -6046,7 +6057,7 @@ static void eng_rescale(void)
+     for (u32 i = 0; i < s_obj_count; i++) {
+         EngObj* o = &s_obj[i];
+         const u32 h = i + 1;
+-        if (o->retired || !o->res || !o->gw || !o->gh) continue;
++        if (o->retired || !o->res || !o->gw || !o->gh || o->fixed) continue;
+         if (o->kind != OBJ_COLOR && o->kind != OBJ_DEPTH) continue;
+         const int was = o->w != o->gw || o->h != o->gh;
+         const float nfx = eng_target_fx(o->gw, o->gh, o->shadow);
+@@ -6373,7 +6384,11 @@ static void eng_submit(u32 present_surface, int wait)
+         static double hl = -1.0;
+         if (hl < 0.0) { const char* e = getenv("RSX_HITCH_LOG"); hl = e ? atof(e) : 0.0; }
+         LARGE_INTEGER pq0, pq1, pq2, pqf;
+-        const UINT pflags = (!s_vsync && s_tearing && s_display != DISP_FULLSCREEN) ? DXGI_PRESENT_ALLOW_TEARING : 0;
++        /* RSX_VSYNC=2: do not wait for the display and do not tear either: the
++         * compositor shows the newest finished frame at its next refresh. */
++        static int no_tear = -1;
++        if (no_tear < 0) { const char* v = getenv("RSX_VSYNC"); no_tear = v && atoi(v) == 2; }
++        const UINT pflags = (!s_vsync && !no_tear && s_tearing && s_display != DISP_FULLSCREEN) ? DXGI_PRESENT_ALLOW_TEARING : 0;
+         if (hl > 0.0) { QueryPerformanceFrequency(&pqf); QueryPerformanceCounter(&pq0); }
+         /* The frame's work is with the GPU; it is shown when its turn comes
+          * (rsx_present_pace.h). Paced, the wait and the present are the
+@@ -6803,6 +6818,7 @@ static void eng_release_device(void)
+ 
+ int rsx_d3d12_engine_init(u32 width, u32 height, const char* title)
+ {
++    { extern int g_rsx_be_bc_align4; g_rsx_be_bc_align4 = 1; }
+     const char* hl = getenv("PS3RECOMP_D3D12_HEADLESS");
+     s_headless = (hl && *hl && *hl != '0');
+     s_width = width ? width : 1280; s_height = height ? height : 720;
+diff --git a/libs/video/rsx_debug_view.h b/libs/video/rsx_debug_view.h
+new file mode 100644
+index 0000000..9449fd4
+--- /dev/null
++++ b/libs/video/rsx_debug_view.h
+@@ -0,0 +1,78 @@
++/* rsx_debug_view.h -- a port's look into the frame being drawn: every draw
++ * with its converted vertices, constants and textures before it is issued,
++ * the frame before it is presented, and the textures the engine holds. For
++ * debug tools (a model viewer, a texture viewer, an own menu over the game).
++ * All callbacks run on the thread that walks the FIFO. */
++#ifndef PS3RECOMP_RSX_DEBUG_VIEW_H
++#define PS3RECOMP_RSX_DEBUG_VIEW_H
++#include "rsx_draw_engine.h"
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef struct rsx_dbg_draw {
++    u32 frame, target_w, target_h, target_offset, n_targets;
++    u32 target_fmt[RSX_BE_MAX_COLOR_TARGETS];
++    u32 target_handle[RSX_BE_MAX_COLOR_TARGETS];
++    u32 has_depth;
++    const rsx_be_render_state* rs;
++    const rsx_vertex_layout_plan* layout;
++    rsx_topology topology;
++    const u8* verts;  u32 n_verts;                /* n_verts x layout->stride, float4 per attribute */
++    const u32* indices; u32 n_draw; int indexed;  /* n_draw indices, or vertices */
++    const u32* textures; const rsx_be_sampler_desc* samplers; u32 tex_mask;
++    const u32* vtextures; const rsx_be_sampler_desc* vsamplers; u32 vtex_mask;
++    const void* vs_constants; u32 vs_bytes;       /* 512 float4, then the viewport rows */
++    const void* ps_constants; u32 ps_bytes;
++    const u8* vp_uc; u32 vp_instrs;               /* transform program, 16 bytes an instruction, native words */
++    u32 pipeline; u64 vp_hash, fp_hash;
++    const char* vs_src;                           /* HLSL text, with g_rsx_dbg_keep_src */
++    const char* ps_src;
++    float vw, vh;                                 /* set_viewport's size */
++    u32 scissor[4];
++    u32 stencil_ref;
++    u32 vb_location, vb_offset;                   /* attribute 0's array in guest memory */
++    u32 ib_location, ib_offset;
++} rsx_dbg_draw;
++
++/* Nonzero: the draw is left out. NULL: nothing is asked. */
++typedef int (*rsx_dbg_draw_fn)(const rsx_dbg_draw* d);
++/* Just before a frame is presented; may draw over `surface` (w x h, fmt). */
++typedef void (*rsx_dbg_present_fn)(const rsx_draw_backend* be, u32 surface, u32 w, u32 h, u32 fmt);
++extern rsx_dbg_draw_fn volatile g_rsx_dbg_draw;
++extern rsx_dbg_present_fn volatile g_rsx_dbg_present;
++extern int g_rsx_dbg_keep_src;
++/* Nonzero: the callback may read rsx_dbg_draw.verts and .indices. Set it between
++ * frames; without it they can point at memory already given back. */
++extern volatile int g_rsx_dbg_verts;
++
++/* A title that copies its frame out of a colour target into main memory for its
++ * SPUs (post-process anti-aliasing) and then samples the result: the port may do
++ * that work on the GPU. Called for the copy (surface: the target's handle, w x h
++ * guest pixels, dst_ea: where the frame's first pixel would go); returns a
++ * colour target of the same guest size to be bound wherever the frame then
++ * names that memory as a texture, or 0 for the copy as it was. */
++typedef u32 (*rsx_guest_copy_fn)(const rsx_draw_backend* be, u32 surface, u32 w, u32 h, u32 fmt, u32 dst_ea);
++extern rsx_guest_copy_fn volatile g_rsx_guest_copy;
++/* When the SPUs write their result somewhere else: that address (0 = in place). Set it before the RSX is let go on. */
++extern volatile u32 g_rsx_guest_copy_out;
++
++/* Nonzero: colour targets made now keep the size asked for, whatever RSX_SCALE says. */
++extern int g_rsx_target_fixed;
++
++typedef struct rsx_dbg_texture {
++    u32 handle, location, offset, format, w, h, pitch, remap, cubemap, levels, depth;
++    u64 last_use;
++} rsx_dbg_texture;
++/* The textures in the engine's cache now; from inside a callback only. */
++u32 rsx_dbg_texture_list(rsx_dbg_texture* out, u32 cap);
++/* One of them as w x h R,G,B,A bytes (level 0), read out of guest memory
++ * again. Nonzero on success; from inside a callback only. */
++int rsx_dbg_texture_rgba(const rsx_dbg_texture* t, u8* out);
++/* Its guest bytes (at least the top level), or NULL. */
++const u8* rsx_dbg_texture_bytes(const rsx_dbg_texture* t);
++
++#ifdef __cplusplus
++}
++#endif
++#endif
+diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
+index 316b1be..e0dafef 100644
+--- a/libs/video/rsx_draw_engine.c
++++ b/libs/video/rsx_draw_engine.c
+@@ -11,6 +11,7 @@
+  * probe, and every YZ_PERF_PROFILE block.
+  */
+ #include "rsx_draw_engine.h"
++#include "rsx_debug_view.h"
+ #include "rsx_capture.h"
+ 
+ #include "rsx_fp_decompiler.h"
+@@ -132,6 +133,7 @@ typedef struct {
+     u32 w, h;
+     u32 pitch;              /* guest bytes per row, from SET_SURFACE_PITCH */
+     rsx_be_format fmt;
++    u32 color_format;       /* the guest's, SET_SURFACE_FORMAT bits 0-4, as last bound */
+     u32 handle;
+     u32 feedback;           /* the backend's last own-target copy of it, or 0 */
+     u64 feedback_pass;      /* g.pass_serial that copy may still be shared in, or 0 */
+@@ -179,7 +181,8 @@ struct eng_pipe_job;
+ typedef struct { u64 key; u32 handle; u8 fixed; u64 vp_fnv; u64 vp_hlsl; u64 fp_hlsl;
+                  u8 pending; struct eng_pipe_job* job;
+                  u32 cuse[16];      /* transform constants the vertex program reads (rsx_dlss.cpp) */
+-                 char* vs_src;      /* its text, kept only for DLSS_PROBE */ } eng_pipeline;
++                 char* vs_src;      /* its text, kept only for DLSS_PROBE */
++                 char* dbg_vs; char* dbg_ps;   /* both texts, with g_rsx_dbg_keep_src */ } eng_pipeline;
+ 
+ typedef struct { u32 first, count; } eng_batch;
+ 
+@@ -243,6 +246,11 @@ static struct {
+     rsx_fp_constant_block fp_constants;
+ } g;
+ 
++int g_rsx_dbg_keep_src;   /* rsx_debug_view.h */
++volatile int g_rsx_dbg_verts;
++int g_rsx_target_fixed;
++rsx_guest_copy_fn volatile g_rsx_guest_copy;
++volatile u32 g_rsx_guest_copy_out;
+ static eng_pipeline* s_cur_pipe;   /* the pipeline eng_pipeline_get returned last */
+ static u32 s_dlss_sc[4];           /* rsx_dlss_note_draw's scissor squeeze (w = 0: none) */
+ /* The decompilers' HLSL. The VP decompiler builds bodies up to 192 KB. */
+@@ -518,7 +526,14 @@ void rsx_draw_engine_decode_render_state(const rsx_dispatch* rsx,
+     /* RSX_FORCE=<list>: experiment overrides. "nostencil" disables the
+      * stencil test, "alpharef0" zeroes the alpha-test reference, "noalpha"
+      * disables the alpha test. */
++    /* RSX_FORCE_FILE=<file>: the same list, read again every frame. */
+     { static int f = -1, ns = 0, ar = 0, na = 0;
++      static const char* ff = (const char*)1; static u32 ff_frame = ~0u;
++      if (ff == (const char*)1) ff = getenv("RSX_FORCE_FILE");
++      if (ff && ff_frame != g.frames) {
++          char b[128]; size_t n = 0; FILE* h = fopen(ff, "rb"); ff_frame = g.frames;
++          if (h) { n = fread(b, 1, sizeof b - 1, h); fclose(h); }
++          b[n] = 0; f = 1; ns = strstr(b, "nostencil") != NULL; ar = strstr(b, "alpharef0") != NULL; na = strstr(b, "noalpha") != NULL; }
+       if (f < 0) { const char* e = getenv("RSX_FORCE"); f = e ? 1 : 0;
+           if (e) { ns = strstr(e, "nostencil") != NULL; ar = strstr(e, "alpharef0") != NULL; na = strstr(e, "noalpha") != NULL; } }
+       if (f) { if (ns) rs->stencil_enable = 0; if (ar) rs->alpha_ref_raw = 0; if (na) rs->alpha_test_enable = 0; } }
+@@ -1126,6 +1141,7 @@ static u32 eng_current_target_set(u32 slots[RSX_BE_MAX_COLOR_TARGETS])
+                                       sf.clip_w, sf.clip_h, fmt, sf.color_pitch[sel], shadow);
+     if (first == ENG_INVALID) return 0;
+     if (g.surfaces[first].pitch != sf.color_pitch[sel]) { g.surfaces[first].pitch = sf.color_pitch[sel]; s_targets_gen++; }
++    if (g.surfaces[first].color_format != (sf.color_format & 0x1Fu)) { g.surfaces[first].color_format = sf.color_format & 0x1Fu; s_targets_gen++; }
+     slots[0] = first;
+     u32 n = 1;
+ 
+@@ -1708,6 +1724,47 @@ static int eng_standin_ask(u32 fmt, u32 w, u32 h, u32 levels, const u8* src,
+            sub->w <= ENG_MAX_STANDIN_DIM && sub->h <= ENG_MAX_STANDIN_DIM;
+ }
+ 
++/* Set by a backend that cannot hold block-compressed textures of any size (D3D12). */
++int g_rsx_be_bc_align4 = 0;
++
++/* DXT1/3/5 blocks to R8G8B8A8, as the hardware decodes them. */
++static void eng_unpack_bc(u8* out, const u8* blocks, u32 row_bytes, u32 w, u32 h, int fmt)
++{
++    const u32 bb = fmt == RSX_TEXFMT_BC1 ? 8u : 16u;
++    for (u32 by = 0; by < h; by += 4) for (u32 bx = 0; bx < w; bx += 4) {
++        const u8* p = blocks + (size_t)(by / 4) * row_bytes + (size_t)(bx / 4) * bb;
++        const u8* c = bb == 8u ? p : p + 8;
++        const u32 c0 = c[0] | (u32)c[1] << 8, c1 = c[2] | (u32)c[3] << 8;
++        const u32 idx = c[4] | (u32)c[5] << 8 | (u32)c[6] << 16 | (u32)c[7] << 24;
++        int col[4][4];
++        for (int k = 0; k < 2; k++) {
++            const u32 v = k ? c1 : c0, r = v >> 11, gr = (v >> 5) & 63u, b = v & 31u;
++            col[k][0] = (int)(r << 3 | r >> 2); col[k][1] = (int)(gr << 2 | gr >> 4); col[k][2] = (int)(b << 3 | b >> 2); col[k][3] = 255;
++        }
++        const int four = bb == 16u || c0 > c1;
++        for (int k = 0; k < 3; k++) {
++            col[2][k] = four ? (2 * col[0][k] + col[1][k] + 1) / 3 : (col[0][k] + col[1][k] + 1) / 2;
++            col[3][k] = four ? (col[0][k] + 2 * col[1][k] + 1) / 3 : 0;
++        }
++        col[2][3] = 255; col[3][3] = four ? 255 : 0;
++        int al[8]; u64 abits = 0;
++        if (fmt == RSX_TEXFMT_BC3) {
++            al[0] = p[0]; al[1] = p[1];
++            for (int k = 2; k < 8; k++)
++                al[k] = al[0] > al[1] ? ((8 - k) * al[0] + (k - 1) * al[1] + 3) / 7
++                      : k < 6 ? ((6 - k) * al[0] + (k - 1) * al[1] + 2) / 5 : k == 6 ? 0 : 255;
++            for (int k = 0; k < 6; k++) abits |= (u64)p[2 + k] << (8 * k);
++        }
++        for (u32 y = 0; y < 4 && by + y < h; y++) for (u32 x = 0; x < 4 && bx + x < w; x++) {
++            const u32 t = y * 4 + x; const int* q = col[(idx >> (2 * t)) & 3u];
++            u8* d = out + ((size_t)(by + y) * w + bx + x) * 4;
++            d[0] = (u8)q[0]; d[1] = (u8)q[1]; d[2] = (u8)q[2];
++            d[3] = fmt == RSX_TEXFMT_BC3 ? (u8)al[(abits >> (3 * t)) & 7u]
++                 : fmt == RSX_TEXFMT_BC2 ? (u8)(((p[t / 2] >> ((t & 1u) * 4)) & 15u) * 17u) : (u8)q[3];
++        }
++    }
++}
++
+ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+                               u32 levels, u32 pitch, int cube, u32 remap, u32 depth,
+                               u32 into)
+@@ -1831,8 +1888,13 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+           } } }
+ 
+     const double t_create = eng_now_ms();
++    /* Direct3D 12 refuses a block-compressed texture whose size is not a multiple
++     * of 4 (UnalignedBlockTexturesSupported aside): decoded here instead. */
++    { static int all = -1; if (all < 0) { all = getenv("RSX_BC_UNPACK") ? 1 : 0; if (all) g_rsx_be_bc_align4 = 1; } }   /* test elsewhere */
++    const int unpack_bc = g_rsx_be_bc_align4 && lv[0].tl.compressed && ((w | h) & 3u);
+     const u32 handle = into ? into
+-        : g.be->texture_create(g.be->user, eng_texfmt(lv[0].tl.fmt), w, h, nlv, faces, remap, fmt);
++        : g.be->texture_create(g.be->user, unpack_bc ? RSX_BE_FMT_R8G8B8A8 : eng_texfmt(lv[0].tl.fmt),
++                               w, h, nlv, faces, remap, fmt);
+     s_fstat.tex_create_ms += eng_now_ms() - t_create;
+     if (!handle) return 0;
+ 
+@@ -1840,7 +1902,8 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+         const u8* face = src + (size_t)f * face_stride;
+         for (u32 m = 0; m < nlv; m++) {
+             const rsx_tex_layout* tl = &lv[m].tl;
+-            if (!eng_staging_reserve(tl->dst_row_bytes * tl->rows)) {
++            const u32 bc_out = unpack_bc ? lv[m].w * lv[m].h * 4u : 0u;
++            if (!eng_staging_reserve(tl->dst_row_bytes * tl->rows + bc_out)) {
+                 if (!into) g.be->texture_release(g.be->user, handle);
+                 return 0;
+             }
+@@ -1849,6 +1912,11 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+                                face + lv[m].offset, lv[m].w, lv[m].h, tl,
+                                rsx_texture_argb_is_rgba());
+             const double t_d1 = eng_now_ms();
++            if (unpack_bc) {
++                u8* out = g.tex_staging + (size_t)tl->dst_row_bytes * tl->rows;
++                eng_unpack_bc(out, g.tex_staging, tl->dst_row_bytes, lv[m].w, lv[m].h, tl->fmt);
++                g.be->texture_upload(g.be->user, handle, f, m, lv[m].w, lv[m].h, out, lv[m].w * 4u, lv[m].h);
++            } else
+             g.be->texture_upload(g.be->user, handle, f, m, lv[m].w, lv[m].h,
+                                  g.tex_staging, tl->dst_row_bytes, tl->rows);
+             s_fstat.tex_decode_ms += t_d1 - t_d0; s_fstat.tex_stage_ms += eng_now_ms() - t_d1;
+@@ -2685,9 +2753,26 @@ static u32 eng_render_state_id(const rsx_be_render_state* rs)
+     return eng_set_id(&s_rs_set, &k);
+ }
+ 
++/* A unit that samples a G8B8 (0xA) colour target as G8B8 or X16: the target is
++ * an RGBA8 host image whose green and blue hold the two bytes, so the program
++ * puts them back together (rsx_fp_set_texel_ops bits 9, 10, 16-31). Puppeteer
++ * writes its linear depth to such a target and reads it as X16 in every light:
++ * bound as it was, the distance was always wrong and nothing was lit. */
++static u32 eng_gb_op(const rsx_dsp_texture* t)
++{
++    const u32 base = t->format & RSX_TEX_FMT_BASE_MASK & ~(u32)RSX_TEX_FMT_UNNORM;
++    if ((base != 0x94u && base != 0x8Bu) || t->cubemap) return 0;
++    for (u32 i = 0; i < g.n_surfaces; i++)
++        if (g.surfaces[i].handle && g.surfaces[i].location == t->location && g.surfaces[i].offset == t->offset)
++            return g.surfaces[i].color_format != 0xAu ? 0u :
++                   0x200u | (base == 0x94u ? 0x400u : 0u) |
++                   (((t->remap & 0xFFFFu) ? (t->remap & 0xFFFFu) : 0xAAE4u) << 16);
++    return 0;
++}
++
+ static const eng_unit_masks* eng_unit_masks_get(u32* id)
+ {
+-    static struct { int valid; u32 rev, units, vol_ok, id; eng_unit_masks m; } um;
++    static struct { int valid; u32 rev, units, tgen, vol_ok, id; eng_unit_masks m; } um;
+     static int no_unnorm = -1;
+     if (no_unnorm < 0) no_unnorm = getenv("RSX_NO_UNNORM") ? 1 : 0;
+     const u32 units = eng_units(eng_fp_reads());
+@@ -2696,7 +2781,7 @@ static const eng_unit_masks* eng_unit_masks_get(u32* id)
+      * units sink_bind_textures binds, so the program declares a Texture3D
+      * exactly where one is bound. */
+     const u32 vol_ok = g.be->texture_create_3d && g.be->texture_upload_3d;
+-    if (um.valid && um.rev == s_unit_rev && um.units == units && um.vol_ok == vol_ok && s_um_set.items) {
++    if (um.valid && um.rev == s_unit_rev && um.tgen == s_targets_gen && um.units == units && um.vol_ok == vol_ok && s_um_set.items) {
+         *id = um.id;
+         return &um.m;
+     }
+@@ -2709,7 +2794,8 @@ static const eng_unit_masks* eng_unit_masks_get(u32* id)
+         if (n->cube) o->cube |= bit;
+         if (n->volume && vol_ok) o->volume |= bit;
+         if (n->shadow) { o->shadow |= bit; o->funcs[u] = n->shadow; }
+-        if (n->texel_ops) { o->texop |= bit; o->texel_ops[u] = n->texel_ops; }
++        const u32 ops = n->texel_ops | eng_gb_op(t);
++        if (ops) { o->texop |= bit; o->texel_ops[u] = ops; }
+         if (n->unnorm && !no_unnorm && !(o->cube & bit)) {
+             const int volume = (o->volume & bit) != 0;
+             if (volume && !t->depth) continue;
+@@ -2717,7 +2803,7 @@ static const eng_unit_masks* eng_unit_masks_get(u32* id)
+             if (volume) o->unnorm_depth[u] = t->depth;
+         }
+     }
+-    um.valid = 1; um.rev = s_unit_rev; um.units = units; um.vol_ok = vol_ok;
++    um.valid = 1; um.rev = s_unit_rev; um.units = units; um.tgen = s_targets_gen; um.vol_ok = vol_ok;
+     um.id = *id = eng_set_id(&s_um_set, o);
+     return o;
+ }
+@@ -3152,12 +3238,18 @@ typedef struct eng_pipe_job {
+     u32 stride; rsx_be_format rt_fmt; u32 rt_count;
+     u32 handle; int done;
+     u32 frame;
++    int warm;   /* built ahead (eng_guest_warm_step): lowest priority, after every draw's own */
+     struct eng_pipe_job* next;
+ } eng_pipe_job;
+ static pj_mutex_t s_pj_mu = PJ_MUTEX_INIT;
+ static pj_cond_t  s_pj_work = PJ_COND_INIT, s_pj_done = PJ_COND_INIT;
+ static eng_pipe_job *s_pj_head, *s_pj_tail;
+ static int s_pj_started, s_pj_quit;
++/* The builds asked for ahead of any draw: a queue of their own, taken only when
++ * no draw is waiting for one, by at most half the workers. */
++static eng_pipe_job *s_pj_whead, *s_pj_wtail;
++static int s_pj_wbusy;
++__thread int g_rsx_pipe_warm;   /* on this thread: the build under way is one of those */
+ #define PJ_MAX_THREADS 8
+ static pj_thread_t s_pj_threads[PJ_MAX_THREADS];
+ static int s_pj_nthreads;
+@@ -3199,30 +3291,50 @@ static void* eng_pipe_worker(void* arg)
+ #endif
+     for (;;) {
+         pj_lock(&s_pj_mu);
+-        while (!s_pj_head && !s_pj_quit) pj_wait(&s_pj_work, &s_pj_mu);
+-        if (!s_pj_head) { pj_unlock(&s_pj_mu); return 0; }
++        const int wmax = s_pj_nthreads > 2 ? (s_pj_nthreads + 1) / 2 : 1;
++        while (!s_pj_head && !(s_pj_whead && s_pj_wbusy < wmax && !s_pj_quit) && !s_pj_quit) pj_wait(&s_pj_work, &s_pj_mu);
+         eng_pipe_job* j = s_pj_head;
+-        s_pj_head = j->next;
+-        if (!s_pj_head) s_pj_tail = NULL;
++        if (j) {
++            s_pj_head = j->next;
++            if (!s_pj_head) s_pj_tail = NULL;
++        } else if (s_pj_whead && !s_pj_quit) {
++            j = s_pj_whead;
++            s_pj_whead = j->next;
++            if (!s_pj_whead) s_pj_wtail = NULL;
++            s_pj_wbusy++;
++        } else { pj_unlock(&s_pj_mu); return 0; }
+         pj_unlock(&s_pj_mu);
++        const int warm = j->warm;
++        g_rsx_pipe_warm = warm;
++#if defined(_WIN32)
++        SetThreadPriority(GetCurrentThread(), warm ? THREAD_PRIORITY_LOWEST : THREAD_PRIORITY_NORMAL);
++#endif
+         struct timespec t0, t1;
+         timespec_get(&t0, TIME_UTC);
+         const u32 h = g.be->pipeline_create(g.be->user, j->vs, j->ps, &j->rs,
+                                             &j->layout, j->stride, j->rt_fmt, j->rt_count);
+         timespec_get(&t1, TIME_UTC);
+         const double ms = (double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+-        if (ms >= 20.0)
++        if (ms >= 20.0 && !warm)
+             fprintf(stderr, "[pipe-slow] async build took %.1f ms (asked for in frame %u, ready in frame %u)%s\n",
+                     ms, j->frame, g.frames, h ? "" : " -- FAILED");
+         free(j->vs); free(j->ps); j->vs = j->ps = NULL;
+         pj_lock(&s_pj_mu);
+         j->handle = h;
++        if (warm) {
++            static u32 n, bad; n++; bad += !h;
++            s_pj_wbusy--;
++            if (s_pj_whead) pj_signal(&s_pj_work);
++            else if (!s_pj_wbusy && n >= 16u)
++                fprintf(stderr, "[rsx engine] guest list: %u built (%u failed) by frame %u\n", n, bad, g.frames);
++        }
+         __atomic_store_n(&j->done, 1, __ATOMIC_RELEASE);
+         pj_broadcast(&s_pj_done);
+         pj_unlock(&s_pj_mu);
+     }
+ }
+ /* Queue a build and wait for it a little; the job is the entry's until done. */
++static int s_pj_submit_warm;   /* the next one is asked for ahead: queued last, not waited for */
+ static eng_pipe_job* eng_pipe_submit(const char* vs, const char* ps, const rsx_be_render_state* rs,
+                                      const rsx_vertex_layout_plan* layout, u32 stride,
+                                      rsx_be_format rt_fmt, u32 rt_count)
+@@ -3232,7 +3344,7 @@ static eng_pipe_job* eng_pipe_submit(const char* vs, const char* ps, const rsx_b
+     j->vs = strdup(vs); j->ps = strdup(ps);
+     if (!j->vs || !j->ps) { free(j->vs); free(j->ps); free(j); return NULL; }
+     j->rs = *rs; j->layout = *layout; j->stride = stride; j->rt_fmt = rt_fmt; j->rt_count = rt_count;
+-    j->frame = g.frames;
++    j->frame = g.frames; j->warm = s_pj_submit_warm;
+     pj_lock(&s_pj_mu);
+     if (!s_pj_started) {
+         s_pj_started = 1; s_pj_quit = 0;
+@@ -3254,6 +3366,13 @@ static eng_pipe_job* eng_pipe_submit(const char* vs, const char* ps, const rsx_b
+         if (!s_pj_nthreads) s_pj_started = -1;
+     }
+     if (s_pj_started < 0) { pj_unlock(&s_pj_mu); free(j->vs); free(j->ps); free(j); return NULL; }
++    if (j->warm) {
++        if (s_pj_wtail) s_pj_wtail->next = j; else s_pj_whead = j;
++        s_pj_wtail = j;
++        pj_signal(&s_pj_work);
++        pj_unlock(&s_pj_mu);
++        return j;
++    }
+     if (s_pj_tail) s_pj_tail->next = j; else s_pj_head = j;
+     s_pj_tail = j;
+     pj_signal(&s_pj_work);
+@@ -3298,7 +3417,27 @@ static void eng_pipe_stop(void)
+ static u32 eng_pipe_poll(eng_pipeline* p)
+ {
+     if (!p->pending) return p->handle;
+-    if (!__atomic_load_n(&p->job->done, __ATOMIC_ACQUIRE)) return 0;
++    if (!__atomic_load_n(&p->job->done, __ATOMIC_ACQUIRE)) {
++        /* A draw wants one that is still in the queue of builds asked for
++         * ahead: it goes to the draws' queue. */
++        if (p->job->warm) {
++            pj_lock(&s_pj_mu);
++            if (p->job->warm) {
++                eng_pipe_job** q = &s_pj_whead; eng_pipe_job* prev = NULL;
++                while (*q && *q != p->job) { prev = *q; q = &(*q)->next; }
++                if (*q) {
++                    *q = p->job->next;
++                    if (s_pj_wtail == p->job) s_pj_wtail = prev;
++                    p->job->next = NULL; p->job->warm = 0;
++                    if (s_pj_tail) s_pj_tail->next = p->job; else s_pj_head = p->job;
++                    s_pj_tail = p->job;
++                    pj_signal(&s_pj_work);
++                }
++            }
++            pj_unlock(&s_pj_mu);
++        }
++        return 0;
++    }
+     p->handle = p->job->handle;
+     p->pending = 0;
+     free(p->job); p->job = NULL;
+@@ -3512,6 +3651,198 @@ static const char* gl_field(const char* line, const char* name)
+     return p ? p + strlen(pat) : NULL;
+ }
+ 
++/* ---- the guest list built ahead of the game --------------------------------
++ *
++ * RSX_GUEST_WARM=<dir>[;<dir>]: the pipelines of <dir>/guest_pipelines.txt (a
++ * list a play-through recorded) translated while the title starts, a few
++ * milliseconds a frame on the walker -- the decompilers are not thread-safe --
++ * and built by the workers at the lowest priority, into the entries the draws
++ * look up. A draw that needs one not built yet moves it to the front. What the
++ * pipeline-state list does for a machine that has the bytecode, this does for
++ * one that has nothing. */
++#if defined(_WIN32) || defined(__APPLE__)
++typedef struct { u8* progs; long size; u32* at; u32 n; FILE* f; } gl_list;
++static gl_list s_gw; static const char* s_gw_dir; static int s_gw_on = -1;
++static u32 s_gw_n, s_gw_had, s_gw_bad;
++
++static int gl_list_open(gl_list* L, const char* dir)
++{
++    char path[1100];
++    memset(L, 0, sizeof *L);
++    snprintf(path, sizeof path, "%s/guest_programs.bin", dir);
++    FILE* f = fopen(path, "rb");
++    if (!f) return 0;
++    fseek(f, 0, SEEK_END); L->size = ftell(f); fseek(f, 0, SEEK_SET);
++    L->progs = (u8*)malloc((size_t)L->size + 1);
++    if (!L->progs || fread(L->progs, 1, (size_t)L->size, f) != (size_t)L->size) { fclose(f); free(L->progs); L->progs = NULL; return 0; }
++    fclose(f);
++    u32 cap = 0;
++    for (long o = 0; o + 16 <= L->size; ) {
++        u32 h[4]; memcpy(h, L->progs + o, 16);
++        const long n = (long)(h[1] & 0xFFFFFFu);
++        if (h[0] != GL_PROG_MAGIC || o + 16 + n > L->size) break;
++        if (L->n == cap) { cap = cap ? cap * 2 : 1024; u32* a = (u32*)realloc(L->at, cap * sizeof *a); if (!a) break; L->at = a; }
++        L->at[L->n++] = (u32)o;
++        o += 16 + n;
++    }
++    snprintf(path, sizeof path, "%s/guest_pipelines.txt", dir);
++    L->f = fopen(path, "r");
++    if (!L->f) { free(L->progs); free(L->at); memset(L, 0, sizeof *L); return 0; }
++    return 1;
++}
++
++static void gl_list_close(gl_list* L)
++{
++    if (L->f) fclose(L->f);
++    free(L->progs); free(L->at); memset(L, 0, sizeof *L);
++}
++
++static void gl_prog_find(const gl_list* L, char kind, u64 hash, const u8** p, u32* n)
++{
++    *p = NULL; *n = 0;
++    for (u32 i = 0; i < L->n; i++) {
++        u32 h[4]; memcpy(h, L->progs + L->at[i], 16);
++        if ((char)(h[1] >> 24) == kind && (((u64)h[3] << 32) | h[2]) == hash) { *p = L->progs + L->at[i] + 16; *n = h[1] & 0xFFFFFFu; return; }
++    }
++}
++
++/* One line into s_vs_hlsl / s_ps_hlsl and its description: 1; 0 unreadable or
++ * not translatable, -1 a program missing, -2 a pipeline already there. */
++static int gl_line(const gl_list* L, const char* line, u64* out_key, rsx_vertex_layout_plan* layout,
++                   rsx_be_render_state* rs, rsx_be_format* rt_fmt, u32* rt_count, const u8** out_vp, u32* out_vpn)
++{
++        unsigned long long key, vh, fh;
++        unsigned vp_instrs = 0, vp_start = 0, fp_size = 0;
++        if (sscanf(line, "P %llx vp=%llx:%u:%u fp=%llx:%u", &key, &vh, &vp_instrs, &vp_start, &fh, &fp_size) != 6) return 0;
++        *out_key = (u64)key;
++        if (eng_pipe_find((u64)key)) return -2;
++        const u8 *vp, *fp; u32 vn, fn;
++        gl_prog_find(L, 'V', (u64)vh, &vp, &vn);
++        gl_prog_find(L, 'F', (u64)fh, &fp, &fn);
++        if (!vp || !fp || vn != vp_instrs * 16u || fn != fp_size) return -1;
++        unsigned fp_ctrl = 0, cube = 0, vol = 0, vtex = 0, shadow = 0, unnorm = 0, texop = 0;
++        const char* p;
++        if ((p = gl_field(line, "ctrl"))) sscanf(p, "%x", &fp_ctrl);
++        if ((p = gl_field(line, "cube"))) sscanf(p, "%x", &cube);
++        if ((p = gl_field(line, "vol"))) sscanf(p, "%x", &vol);
++        if ((p = gl_field(line, "vtex"))) sscanf(p, "%x", &vtex);
++        u8 sfuncs[16] = { 0 };
++        if ((p = gl_field(line, "shadow")) && sscanf(p, "%x", &shadow) == 1 && (p = strchr(p, ':')))
++            for (int i = 0; i < 16; i++) { unsigned b = 0; if (sscanf(p + 1 + 2 * i, "%2x", &b) == 1) sfuncs[i] = (u8)b; }
++        u32 udim[16][3]; memset(udim, 0, sizeof udim);
++        if ((p = gl_field(line, "unnorm")) && sscanf(p, "%x", &unnorm) == 1 && (p = strchr(p, ':')))
++            for (int i = 0; i < 16 && p; i++) {
++                unsigned w = 0, h = 0, d = 0;
++                const int got = sscanf(p + 1, "%ux%ux%u", &w, &h, &d);
++                if (got >= 2) { udim[i][0] = w; udim[i][1] = h; udim[i][2] = got == 3 ? d : 0u; }
++                p = strchr(p + 1, ',');
++            }
++        unsigned ucp = 0;   /* absent on a line from before they were listed: 0 */
++        if ((p = gl_field(line, "ucp"))) sscanf(p, "%x", &ucp);
++        u32 tops[16]; memset(tops, 0, sizeof tops);
++        if ((p = gl_field(line, "texop")) && sscanf(p, "%x", &texop) == 1 && (p = strchr(p, ':')))
++            for (int i = 0; i < 16 && p; i++) {
++                unsigned v = 0;
++                if (sscanf(p + 1, "%x", &v) == 1) tops[i] = v;
++                p = strchr(p + 1, ',');
++            }
++        
++        memset(layout, 0, sizeof *layout);
++        memset(layout->slot_by_attr, -1, sizeof layout->slot_by_attr);
++        unsigned lm = 0, ls = 0, lc = 0;
++        if ((p = gl_field(line, "layout")) && sscanf(p, "%x,%u,%u", &lm, &ls, &lc) == 3) {
++            layout->mask = lm; layout->stride = ls; layout->count = (u8)(lc < RSX_DSP_NUM_VERTEX_ATTR ? lc : RSX_DSP_NUM_VERTEX_ATTR);
++            p = strchr(p, ':');
++            for (u32 i = 0; p && i < layout->count; i++) {
++                unsigned a = 0;
++                if (sscanf(p + 1, "%u", &a) == 1 && a < RSX_DSP_NUM_VERTEX_ATTR) { layout->attrs[i] = (u8)a; layout->slot_by_attr[a] = (s8)i; }
++                p = strchr(p + 1, ',');
++            }
++        }
++        unsigned rtf = 0, rtc = 1;
++        if ((p = gl_field(line, "rt"))) sscanf(p, "%u,%u", &rtf, &rtc);
++        
++        memset(rs, 0, sizeof *rs);
++        if ((p = gl_field(line, "rs"))) {
++            char nm[40]; unsigned v; int used;
++            while (sscanf(p, "%39[a-z_0-9]=%x%n", nm, &v, &used) == 2) {
++#define GL_GET(n) if (!strcmp(nm, #n)) rs->n = v;
++                ENG_RS_FIELDS(GL_GET)
++                ENG_RS_FIELDS_LATER(GL_GET)
++#undef GL_GET
++                p += used;
++                if (*p != ',') break;
++                p++;
++            }
++        }
++        if (gl_translate(vp, vp_instrs, vp_start, fp, fp_size, fp_ctrl, cube, vol, vtex, shadow, sfuncs, unnorm, udim,
++                         texop, tops, ucp, layout, rs) != 0) return 0;
++        *rt_fmt = (rsx_be_format)rtf; *rt_count = rtc; *out_vp = vp; *out_vpn = vp_instrs;
++        return 1;
++}
++
++/* A guest pipeline's entry. */
++static void eng_pipe_enter(u64 key, eng_pipe_job* job, const u8* vp_uc, u32 vp_instrs)
++{
++    eng_pipeline* np = &g.pipelines[g.n_pipelines];
++    memset(np, 0, sizeof *np);
++    np->key = key; np->pending = 1; np->job = job;
++    np->vp_fnv = eng_fnv1a(vp_uc, vp_instrs * 16u, 1469598103934665603ull);
++    np->vp_hlsl = gl_text_hash(s_vs_hlsl); np->fp_hlsl = gl_text_hash(s_ps_hlsl);
++    if (g_rsx_dbg_keep_src) { np->dbg_vs = strdup(s_vs_hlsl); np->dbg_ps = strdup(s_ps_hlsl); }
++    for (const char* c = s_vs_hlsl; (c = strstr(c, "vp_c[")) != NULL; ) {
++        c += 5; if (*c == '(') c++;
++        if (*c >= '0' && *c <= '9') { const u32 n = (u32)strtoul(c, NULL, 10) & 511u; np->cuse[n >> 5] |= 1u << (n & 31); }
++    }
++    eng_pipe_index_add(g.n_pipelines);
++    g.n_pipelines++;
++}
++
++/* A few more lines of the list; from the present, on the walker. */
++static void eng_guest_warm_step(void)
++{
++    if (!s_gw_on) return;
++    if (s_gw_on < 0) {
++        s_gw_dir = getenv("RSX_GUEST_WARM");
++        s_gw_on = s_gw_dir && *s_gw_dir && eng_async_on() && !s_pipe_state_filter_fn;
++        if (!s_gw_on) return;
++    }
++    struct timespec t0, t1;
++    timespec_get(&t0, TIME_UTC);
++    static char line[16384];
++    for (;;) {
++        if (!s_gw.f) {
++            char dir[1024]; const char* e = strchr(s_gw_dir, ';');
++            const size_t n = e ? (size_t)(e - s_gw_dir) : strlen(s_gw_dir);
++            if (!n) { s_gw_on = 0; break; }
++            snprintf(dir, sizeof dir, "%.*s", (int)n, s_gw_dir);
++            s_gw_dir += n + (e != NULL);
++            if (!gl_list_open(&s_gw, dir)) continue;
++        }
++        if (!fgets(line, sizeof line, s_gw.f) || g.n_pipelines + 512u >= ENG_MAX_PIPELINES) { gl_list_close(&s_gw); continue; }
++        if (line[0] != 'P') continue;
++        u64 key; rsx_vertex_layout_plan layout; rsx_be_render_state rs; rsx_be_format fmt; u32 cnt; const u8* vp; u32 vpn;
++        /* The draw under way keeps the constants the scan below overwrites. */
++        static rsx_fp_constant_block keep; keep = g.fp_constants;
++        const int r = gl_line(&s_gw, line, &key, &layout, &rs, &fmt, &cnt, &vp, &vpn);
++        g.fp_constants = keep;
++        if (r == -2) { s_gw_had++; continue; }
++        eng_pipe_job* j = NULL;
++        if (r == 1) { s_pj_submit_warm = 1; j = eng_pipe_submit(s_vs_hlsl, s_ps_hlsl, &rs, &layout, layout.stride, fmt, cnt); s_pj_submit_warm = 0; }
++        if (!j) { s_gw_bad++; continue; }
++        eng_pipe_enter(key, j, vp, vpn);
++        s_gw_n++;
++        timespec_get(&t1, TIME_UTC);
++        if ((t1.tv_sec - t0.tv_sec) * 1000000000LL + (t1.tv_nsec - t0.tv_nsec) > 3000000LL) return;
++    }
++    if (!s_gw_on)
++        fprintf(stderr, "[rsx engine] guest list: %u pipelines asked for ahead of the game (frame %u), %u already there, %u not usable\n",
++                s_gw_n, g.frames, s_gw_had, s_gw_bad);
++}
++#else
++static void eng_guest_warm_step(void) {}
++#endif
++
+ /* RSX_GUEST_REBUILD=1: the list through the decompilers and the backend. */
+ static void eng_guest_rebuild(void)
+ {
+@@ -3861,6 +4192,17 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+             rsx_fp_apply_alpha_test_buffered(s_ps_hlsl, sizeof s_ps_hlsl,
+                                              rs->alpha_func) < 0)
+             fi = -1;
++        /* RSX_FP_SANITY=1: the memory of a program just unloaded can already hold
++         * something else when a last draw still names it. Every program's first
++         * instruction carries the always-true condition; anything else is no
++         * program, and its draw is dropped rather than given to a compiler. */
++        { static int sane = -1;
++          if (sane < 0) { const char* e = getenv("RSX_FP_SANITY"); sane = e && *e == '1'; }
++          if (sane && fi > 0 && fp_size >= 16u && fp_uc[6] != 0x1Cu) {
++              static u32 said;
++              if (PS3_LOG_FIRST(said, 8)) fprintf(stderr, "[rsx engine] frame %u: %u bytes that are no fragment program, draw dropped\n", g.frames, fp_size);
++              fi = -1;
++          } }
+         if (vi > 0 && fi > 0)
+             eng_guest_record(key, vp_uc, vp_instrs, fp_uc, fp_size, fp_ctrl, cube_mask, vol_mask, vtex_mask,
+                              shadow_mask, shadow_funcs, unnorm_mask, unnorm_whd, texop_mask, texel_ops,
+@@ -3934,6 +4276,12 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+      * (an indexed palette from N). For rsx_dlss.cpp's camera and probe. */
+     { eng_pipeline* np = &g.pipelines[g.n_pipelines];
+       memset(np->cuse, 0, sizeof np->cuse); np->vs_src = NULL;
++      np->dbg_vs = np->dbg_ps = NULL;
++      if (g_rsx_dbg_keep_src && !fixed) {
++          const size_t a = strlen(s_vs_hlsl) + 1, b = strlen(s_ps_hlsl) + 1;
++          if ((np->dbg_vs = (char*)malloc(a)) != NULL) memcpy(np->dbg_vs, s_vs_hlsl, a);
++          if ((np->dbg_ps = (char*)malloc(b)) != NULL) memcpy(np->dbg_ps, s_ps_hlsl, b);
++      }
+       for (const char* c = fixed ? "" : s_vs_hlsl; (c = strstr(c, "vp_c[")) != NULL; ) {
+           c += 5; if (*c == '(') c++;
+           if (*c >= '0' && *c <= '9') { const u32 n = (u32)strtoul(c, NULL, 10) & 511u; np->cuse[n >> 5] |= 1u << (n & 31); }
+@@ -5010,6 +5358,9 @@ static int eng_target_maybe(u32 location, u32 offset)
+     return (int)((bits[b >> 6] >> (b & 63u)) & 1u);
+ }
+ 
++/* What g_rsx_guest_copy last made, and the main memory it stands for. */
++static struct { u32 handle, surface, frame, ea, w, h; } s_gcopy;
++
+ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+                               u32 current_zslot,
+                               u32 textures[RSX_BE_MAX_TEXTURES],
+@@ -5109,8 +5460,9 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+                     g.surfaces[i].feedback_alpha = snap ? g.frames + 1u : 0;
+                 }
+                 if (snap) {
++                    const int gb = eng_gb_op(&t) != 0;   /* the program swizzles it */
+                     const u32 view = g.be->surface_view
+-                        ? g.be->surface_view(g.be->user, snap, t.remap & 0xFFFFu, t.format) : 0;
++                        ? g.be->surface_view(g.be->user, snap, gb ? 0xAAE4u : t.remap & 0xFFFFu, gb ? 0x85u : t.format) : 0;
+                     textures[u] = view ? view : snap;
+                     { static int _n = 0; if (_n < 4 && ++_n)
+                         fprintf(stderr, "[rsx engine] unit %u samples its own target s%u: bound a copy\n", u, i); }
+@@ -5123,9 +5475,10 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+         if (unused_own) continue;   /* bound to nothing: the program never reads it */
+         if (textures[u]) continue;
+         if (sampled >= 0) {
++            const int gb = eng_gb_op(&t) != 0;   /* the program swizzles it */
+             const u32 view = g.be->surface_view
+                 ? g.be->surface_view(g.be->user, g.surfaces[sampled].handle,
+-                                     t.remap & 0xFFFFu, t.format)
++                                     gb ? 0xAAE4u : t.remap & 0xFFFFu, gb ? 0x85u : t.format)
+                 : 0;
+             textures[u] = view ? view : g.surfaces[sampled].handle;
+             continue;
+@@ -5166,7 +5519,11 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+                 }
+         }
+         if (textures[u]) continue;
+-        if (base_fmt == RSX_TEX_FMT_DEPTH24_D8) {
++        /* 0x92 (DEPTH16): a Z16 shadow map. Left out, the unit fell through to
++         * the guest's bytes (zero, nothing writes the zeta back), so every
++         * comparison came out "in shadow": Puppeteer's follow spot lit
++         * nothing and its other shadow-casting lamps ran at half strength. */
++        if (base_fmt == RSX_TEX_FMT_DEPTH24_D8 || base_fmt == 0x92u) {
+             int found = 0;
+             for (u32 i = 0; i < g.n_zdepths; i++)
+                 if (g.zdepths[i].location == t.location &&
+@@ -5187,12 +5544,18 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+                 fputc('\n', stderr); } }
+             if (textures[u]) continue;
+         }
++        if (s_gcopy.handle && t.location != RSX_LOCATION_LOCAL && t.width == s_gcopy.w && t.height == s_gcopy.h &&
++            g.frames - s_gcopy.frame < 2u && cellGcmResolveLocated(0, t.offset) == (g_rsx_guest_copy_out ? g_rsx_guest_copy_out : s_gcopy.ea)) {
++            const u32 v = g.be->surface_view ? g.be->surface_view(g.be->user, s_gcopy.handle, t.remap & 0xFFFFu, t.format) : 0;
++            textures[u] = v ? v : s_gcopy.handle;
++            continue;
++        }
+         textures[u] = eng_texture_slot(t.location, t.offset, t.format,
+                                        t.width, t.height, t.mipmaps, t.pitch,
+                                        (int)t.cubemap, t.remap & 0xFFFFu,
+                                        (t.dimension == 3 && !t.cubemap) ? t.depth : 1u);
+         if (textures[u] && (s_slot_standin_flags & RSX_STANDIN_OWN_MIPS)) eng_own_mips_sampler(&samplers[u]);
+-        if (plain && textures[u] && s_tex_entry != ENG_INVALID && base_fmt != RSX_TEX_FMT_DEPTH24_D8 &&
++        if (plain && textures[u] && s_tex_entry != ENG_INVALID && base_fmt != RSX_TEX_FMT_DEPTH24_D8 && base_fmt != 0x92u &&
+             g.textures[s_tex_entry].last_hash_frame == g.frames) {
+             bound[u].rev = s_unit[u].rev; bound[u].targets = s_targets_gen; bound[u].frame = g.frames;
+             bound[u].tex = s_tex_entry; bound[u].tex_gen = s_tex_gen; bound[u].standin = standin;
+@@ -5253,6 +5616,8 @@ uint32_t g_rsx_engine_hitches = 0; /* presents more than 25 ms after the one bef
+  * (main.cpp hands it to the sampling profiler's slow-frame report). */
+ void (*g_rsx_hitch_hook)(double frame_ms) = 0;
+ double g_rsx_frame_gpu_wait_ms = 0.0;   /* a backend's blocking GPU waits since the last present */
++/* 5 s windows in a row with a mean frame over 40 ms (a host may measure then). */
++volatile int g_rsx_slow_windows;
+ double g_rsx_frame_pso_ms = 0.0;        /* a backend's pipeline states built on the walker since then */
+ static void eng_draw_stats_report(void)
+ {
+@@ -5340,6 +5705,12 @@ static void eng_draw_trace(const char* outcome, u32 prim, int indexed, u32 n_dra
+             tnt ? (u32)g.surfaces[ttargets[0]].fmt : 0,
+             trs.blend_enable, trs.sf_rgb, trs.df_rgb, trs.eq_rgb, trs.alpha_test_enable, trs.alpha_func, trs.alpha_ref_raw, trs.alpha_ref_format, (double)rsx_fp_alpha_ref(trs.alpha_ref_raw, trs.alpha_ref_format), trs.depth_test, trs.depth_write,
+             trs.cull_enable, trs.color_mask);
++    { rsx_dsp_surface tsf; rsx_dsp_get_surface(&g.rsx, &tsf);
++      fprintf(stderr, " zeta=L%u/0x%08X zf=%X st=%u/2s%u(f%X ref%X m%02X wm%02X op%X/%X/%X back f%X op%X/%X/%X) cf=%X ff=%X zmm=%X po=%u/%u",
++              tsf.zeta_location, tsf.zeta_offset, trs.depth_func, trs.stencil_enable, trs.stencil_two_sided,
++              trs.s_func, rsx_dsp_reg(&g.rsx, M_STENCIL_FUNC_REF), trs.s_func_mask, trs.s_write_mask, trs.s_fail, trs.s_zfail, trs.s_zpass,
++              trs.bs_func, trs.bs_fail, trs.bs_zfail, trs.bs_zpass, trs.cull_face, trs.front_face,
++              rsx_dsp_reg(&g.rsx, M_ZMIN_MAX_CONTROL), rsx_dsp_reg(&g.rsx, 0x0A60u) & 1, rsx_dsp_reg(&g.rsx, 0x0A68u) & 1); }
+     /* The first decoded vertex of a small draw: a full-screen quad's position
+      * and its vertex colour are what decide whether it covers the frame. */
+     if (dc.n_verts && dc.n_verts <= 8 && dc.out_verts && dc.layout.stride) {
+@@ -5384,11 +5755,11 @@ static void eng_draw_trace(const char* outcome, u32 prim, int indexed, u32 n_dra
+     /* A quad-sized draw's fragment program (translated-HLSL hash) and its
+      * first fragment constants: a post-process pass that comes out black
+      * usually reads a constant (exposure, a weight) that is zero here. */
+-    if (pipeline && dc.n_verts && dc.n_verts <= 8) {
++    if (pipeline && dc.n_verts && dc.n_verts <= 36) {   /* also a light volume's cube */
+         u64 fh = 0;
+         for (u32 i = 0; i < g.n_pipelines; i++) if (g.pipelines[i].handle == pipeline) { fh = g.pipelines[i].fp_hlsl; break; }
+         fprintf(stderr, "[draw-trace]   fp-hlsl=%016llx prog=0x%08X fpconst(%u):", (unsigned long long)fh, rsx_dsp_reg(&g.rsx, 0x08E4u), g.fp_constants.count);
+-        for (u32 k = 0; k < g.fp_constants.count && k < 16; k++) {
++        for (u32 k = 0; k < g.fp_constants.count && k < 64; k++) {
+             const float* c = (const float*)g.fp_constants.values[k];
+             fprintf(stderr, " c%u=(%.5g %.5g %.5g %.5g)", k, c[0], c[1], c[2], c[3]); }
+         fputc('\n', stderr);
+@@ -5523,6 +5894,93 @@ static inline float eng_half_pow2(unsigned ex)
+ 
+ /* A port's causal-slope knob: busy-wait this many ns at each draw (0 = off). */
+ volatile int g_rsx_knob_draw_ns = 0;
++/* ---- the port's look into the frame (rsx_debug_view.h) ------------------ */
++rsx_dbg_draw_fn volatile g_rsx_dbg_draw;
++rsx_dbg_present_fn volatile g_rsx_dbg_present;
++
++static int eng_dbg_draw(const u32* targets, u32 n_targets, u32 zslot, const rsx_be_render_state* rs,
++                        const rsx_vertex_layout_plan* layout, rsx_topology topology, const u8* verts,
++                        int indexed, const u32* indices, u32 n_draw, const u32* textures,
++                        const rsx_be_sampler_desc* samplers, u32 tex_mask, const u32* vtextures,
++                        const rsx_be_sampler_desc* vsamplers, u32 vtex_mask, const u8* fp_block, u32 fp_bytes,
++                        u32 pipeline, float W, float H, const u32* scissor)
++{
++    rsx_dbg_draw_fn fn = g_rsx_dbg_draw;
++    if (!fn) return 0;
++    rsx_dbg_draw d;
++    memset(&d, 0, sizeof d);
++    const eng_surface* t = &g.surfaces[targets[0]];
++    d.frame = g.frames; d.target_w = t->w; d.target_h = t->h; d.target_offset = t->offset;
++    d.n_targets = n_targets;
++    for (u32 i = 0; i < n_targets; i++) { d.target_fmt[i] = (u32)g.surfaces[targets[i]].fmt; d.target_handle[i] = g.surfaces[targets[i]].handle; }
++    d.has_depth = zslot != ENG_INVALID;
++    d.rs = rs; d.layout = layout; d.topology = topology;
++    d.verts = verts; d.n_verts = indexed ? dc.n_verts : n_draw;
++    d.indices = indexed ? indices : NULL; d.n_draw = n_draw; d.indexed = indexed;
++    d.textures = textures; d.samplers = samplers; d.tex_mask = tex_mask;
++    d.vtextures = vtextures; d.vsamplers = vsamplers; d.vtex_mask = vtex_mask;
++    d.vs_constants = g.rsx.constants; d.vs_bytes = ENG_VP_CB_BYTES;
++    d.ps_constants = fp_block; d.ps_bytes = fp_bytes;
++    const u8* fp = NULL; u32 fs = 0;
++    eng_guest_programs(&d.vp_uc, &d.vp_instrs, &fp, &fs);
++    d.pipeline = pipeline;
++    { const eng_pipeline* p = s_cur_pipe && s_cur_pipe->handle == pipeline ? s_cur_pipe : NULL;
++      static u32 last;   /* mostly the same few pipelines in a row */
++      if (!p && last < g.n_pipelines && g.pipelines[last].handle == pipeline) p = &g.pipelines[last];
++      for (u32 i = 0; !p && i < g.n_pipelines; i++) if (g.pipelines[i].handle == pipeline) { p = &g.pipelines[i]; last = i; }
++      if (p) { d.vp_hash = p->vp_hlsl; d.fp_hash = p->fp_hlsl; d.vs_src = p->dbg_vs; d.ps_src = p->dbg_ps; } }
++    d.vw = W; d.vh = H;
++    memcpy(d.scissor, scissor, sizeof d.scissor);
++    d.stencil_ref = rsx_dsp_reg(&g.rsx, M_STENCIL_FUNC_REF) & 0xFFu;
++    { rsx_dsp_vertex_attr a; rsx_dsp_get_vertex_attr(&g.rsx, 0, &a); d.vb_location = a.location; d.vb_offset = a.offset;
++      rsx_dsp_index_array ia; rsx_dsp_get_index_array(&g.rsx, &ia); d.ib_location = ia.location; d.ib_offset = ia.offset; }
++    return fn(&d);
++}
++
++u32 rsx_dbg_texture_list(rsx_dbg_texture* out, u32 cap)
++{
++    u32 n = 0;
++    for (u32 i = 0; i < g.n_textures && n < cap; i++) {
++        const eng_texture* e = &g.textures[i];
++        if (!e->handle || !e->width || !e->height) continue;
++        rsx_dbg_texture* o = &out[n++];
++        o->handle = e->handle; o->location = e->location; o->offset = e->offset; o->format = e->format;
++        o->w = e->width; o->h = e->height; o->pitch = e->pitch; o->remap = e->remap; o->cubemap = e->cubemap;
++        o->levels = e->levels; o->depth = e->depth; o->last_use = e->last_use_serial;
++    }
++    return n;
++}
++
++const u8* rsx_dbg_texture_bytes(const rsx_dbg_texture* t)
++{
++    return t && t->w && t->h ? eng_guest_linear(t->location, t->offset, eng_texture_span(t->format, t->w, t->h, 1, t->pitch, 0)) : NULL;
++}
++
++int rsx_dbg_texture_rgba(const rsx_dbg_texture* t, u8* out)
++{
++    if (!t || !t->w || !t->h) return 0;
++    const u32 span = eng_texture_span(t->format, t->w, t->h, 1, t->pitch, 0);
++    const u8* src = eng_guest_linear(t->location, t->offset, span);
++    if (!src) return 0;
++    rsx_tex_level lv[RSX_MAX_TEXTURE_LEVELS];
++    if (!rsx_texture_mip_chain(t->format, t->w, t->h, 1, t->pitch, lv) || !lv[0].tl.face_bytes) return 0;
++    const rsx_tex_layout* tl = &lv[0].tl;
++    if (!eng_staging_reserve(tl->dst_row_bytes * tl->rows)) return 0;
++    rsx_texture_decode(g.tex_staging, tl->dst_row_bytes, src, t->w, t->h, tl, 0);
++    if (tl->compressed) { eng_unpack_bc(out, g.tex_staging, tl->dst_row_bytes, t->w, t->h, tl->fmt); return 1; }
++    const u32 bpp = t->w ? tl->dst_row_bytes / t->w : 0;
++    if (bpp != 4 && bpp != 1 && bpp != 2) return 0;
++    for (u32 y = 0; y < t->h; y++) {
++        const u8* s = g.tex_staging + (size_t)y * tl->dst_row_bytes; u8* d = out + (size_t)y * t->w * 4u;
++        for (u32 x = 0; x < t->w; x++, s += bpp, d += 4) {
++            if (bpp == 4) memcpy(d, s, 4);
++            else if (bpp == 1) { d[0] = d[1] = d[2] = s[0]; d[3] = 255; }
++            else { d[0] = s[0]; d[1] = s[1]; d[2] = 0; d[3] = 255; }
++        }
++    }
++    return 1;
++}
++
+ static void sink_end_impl(void* user, const rsx_dispatch* r)
+ {
+     (void)user; (void)r;
+@@ -5587,7 +6045,7 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
+     /* A cache hit supplies the converted vertices and the rebuilt index list;
+      * a miss converts and, once the indices are written, stores both. Under
+      * RSX_VCACHE_CHECK a hit is converted anyway and compared at that point. */
+-    const u64 vc_key = eng_vc_key(&layout, prim, rebuild);
++    u64 vc_key = eng_vc_key(&layout, prim, rebuild);
+     /* The entry is on its way from memory while the render state is found.
+      * (Not earlier: a draw dropped above reads no program and no vertices.) */
+     if (vc_key) eng_vc_prefetch(vc_key);
+@@ -5601,6 +6059,9 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
+     if (vce && eng_vc_checking()) { vc_check = vce; vce = NULL; }
+     EngVCFill vcf;
+     vcf.ok = vc_key != 0;
++    /* An entry with a buffer of its own may have let go of its vertices (D3D12):
++     * a debug view that reads them has this draw converted again, uncached. */
++    if (g_rsx_dbg_verts && vce && vce->buf) { vce = NULL; vc_key = 0; }
+     vcf.content = vc_key;
+     vcf.n_spans = 0;
+     const u8* draw_verts = NULL;
+@@ -5710,6 +6171,46 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
+     const u32 pipeline = eng_pipeline_get(&layout, rs, rs_id, rt_fmt,
+                                           n_targets, &pipeline_is_fixed);
+     if (!pipeline) { s_dstat.drop_pipeline++; eng_draw_trace("DROP-pipeline", prim, indexed, n_draw, 0, tex_mask); return; }
++    /* RSX_TRACE_SHADOW_DIR=<dir>: in a traced frame, every shadow map as the
++     * draw that reads it finds it: <dir>/<frame>_<n>_z<slot>.f32, raw floats. */
++    { static const char* sd = (const char*)1; static u32 n = 0;
++      if (sd == (const char*)1) { sd = getenv("RSX_TRACE_SHADOW_DIR"); if (sd && !*sd) sd = NULL; }
++      if (sd && s_dtrace_frame >= 0 && (long)g.frames >= s_dtrace_frame && (long)g.frames < s_dtrace_frame + s_dtrace_len && g.be->depth_snapshot)
++          for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; u++) {
++              if (!(tex_mask & (1u << u))) continue;
++              rsx_dsp_texture t; eng_get_texture(u, &t);
++              if (((t.format & 0x9Fu) != 0x92u && (t.format & 0x9Fu) != 0x90u) || !(t.wrap >> 28)) continue;
++              for (u32 k = 0; k < g.n_zdepths; k++) {
++                  if (!g.zdepths[k].handle || g.zdepths[k].location != t.location || g.zdepths[k].offset != t.offset) continue;
++                  const u32 tex = g.be->depth_snapshot(g.be->user, g.zdepths[k].handle, t.width, t.height);
++                  if (!tex) continue;
++                  if (g.be->submit_and_wait) g.be->submit_and_wait(g.be->user, RSX_BE_FLUSH_GUEST_REFERENCE);
++                  float* fb = (float*)calloc((size_t)t.width * t.height, 4u);
++                  if (!fb) continue;
++                  g.be->readback(g.be->user, tex, 0, 0, t.width, t.height, fb, t.width * 4u);
++                  char path[1100]; snprintf(path, sizeof path, "%s/%06u_%u_z%u_%ux%u.f32", sd, g.frames, n++, k, t.width, t.height);
++                  FILE* f = fopen(path, "wb"); if (f) { fwrite(fb, 4, (size_t)t.width * t.height, f); fclose(f); }
++                  free(fb);
++              } } }
++    /* RSX_TRACE_STEP_DIR=<dir>: in a traced frame, the first colour target as it
++     * is before every draw, as <dir>/<frame>_<n>_s<slot>_p<pipeline>.ppm. */
++    { static const char* sd = (const char*)1; static u32 step = 0, step_frame = ~0u;
++      if (sd == (const char*)1) { sd = getenv("RSX_TRACE_STEP_DIR"); if (sd && !*sd) sd = NULL; }
++      if (sd && s_dtrace_frame >= 0 && (long)g.frames >= s_dtrace_frame && (long)g.frames < s_dtrace_frame + s_dtrace_len &&
++          target < g.n_surfaces && g.surfaces[target].fmt == RSX_BE_FMT_R8G8B8A8) {
++          const eng_surface* sf = &g.surfaces[target];
++          if (step_frame != g.frames) { step_frame = g.frames; step = 0; }
++          if (g.be->submit_and_wait) g.be->submit_and_wait(g.be->user, RSX_BE_FLUSH_GUEST_REFERENCE);
++          u8* buf = (u8*)calloc((size_t)sf->w * sf->h, 4u);
++          if (buf) {
++              g.be->readback(g.be->user, sf->handle, 0, 0, sf->w, sf->h, buf, sf->w * 4u);
++              char path[1100]; snprintf(path, sizeof path, "%s/%06u_%03u_s%02u_p%03u.ppm", sd, g.frames, step++, target, pipeline);
++              FILE* f = fopen(path, "wb");
++              if (f) { fprintf(f, "P6\n%u %u\n255\n", sf->w, sf->h);
++                  for (u32 q = 0; q < sf->w * sf->h; q++) fwrite(buf + (size_t)q * 4, 1, 3, f);
++                  fclose(f); }
++              free(buf);
++          } } }
+     /* RSX_SURF_DUMP_AT_FP=<hash>: the first time (from RSX_SURF_DUMP_FROM) a
+      * draw with that fragment program is about to run, finish the GPU work
+      * recorded so far and dump every surface -- what the draw will read. */
+@@ -6002,6 +6503,9 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
+       alpha[2] = ((win >> 16) & 0xFu) ? -0.5f : 0.0f;
+       alpha[3] = 0.0f; }
+ 
++    if (g_rsx_dbg_draw && eng_dbg_draw(targets, n_targets, zslot, rs, &layout, topology, draw_verts, indexed, draw_indices,
++                                       n_draw, textures, samplers, tex_mask, vtextures, vsamplers, vtex_mask, fp_block, fp_bytes,
++                                       pipeline, W, H, scissor)) return;
+     /* The depth attachment is cleared the first time it is bound, so a title
+      * that never clears its shadow zeta still tests against something. */
+     const u32 depth_handle = (zslot != ENG_INVALID) ? g.zdepths[zslot].handle : 0;
+@@ -6289,6 +6793,8 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
+         const float zval = z16 ? (float)(zs & 0xFFFFu) / 65535.0f
+                                : (float)(zs >> 8) / 16777215.0f;
+         const u8 sval = z16 ? 0 : (u8)(zs & 0xFFu);
++        if (s_dtrace_frame >= 0 && (long)g.frames >= s_dtrace_frame && (long)g.frames < s_dtrace_frame + s_dtrace_len)
++            fprintf(stderr, "[draw-trace] f%u CLEAR zeta z%u L%u/0x%08X mask=%X depth=%g stencil=%u\n", g.frames, zslot, sf.zeta_location, sf.zeta_offset, mask, zval, sval);
+         /* CLEAR_SURFACE honours the scissor. Drakengard 3 packs its shadow
+          * maps into one 512x512 depth target and clears each region just
+          * before drawing it; cleared whole, the last region's clear wiped the
+@@ -6464,7 +6970,9 @@ static void eng_surface_dump_now(void)
+ }
+ static const char* s_present_src = "host";   /* "fifo": the title's own flip method */
+ /* RSX_SMALL_RT_WRITEBACK=1: after each present, copy every small RGBA8 colour
+- * surface drawn this frame (at most 64x64) back into guest memory, in RSX's
++ * surface drawn this frame (at most 64x64, or 128x128 for one that lives in
++ * main memory: Puppeteer meters its exposure from a 96x64 target there, on the
++ * SPU) back into guest memory, in RSX's
+  * byte order (A8R8G8B8 big-endian: A, R, G, B). Render targets otherwise live
+  * only in host textures, so a title that reads a target with the CPU sees
+  * whatever guest memory held before. A PhyreEngine title's auto exposure
+@@ -6477,13 +6985,17 @@ static void eng_small_rt_writeback(void)
+     static int on = -1;
+     if (on < 0) { const char* e = getenv("RSX_SMALL_RT_WRITEBACK"); on = e && *e == '1'; }
+     if (!on || !g.be || !g.be->readback) return;
+-    static u8 buf[64 * 64 * 4];
++    static u8 buf[128 * 128 * 4];
+     for (u32 i = 0; i < g.n_surfaces; i++) {
+         const eng_surface* sf = &g.surfaces[i];
+         if (!sf->handle || sf->fmt != RSX_BE_FMT_R8G8B8A8 || !sf->w || !sf->h) continue;
+-        if (sf->w > 64 || sf->h > 64 || sf->last_use != g.frames) continue;
+-        const u32 pitch = sf->pitch ? sf->pitch : sf->w * 4u;
+-        if (pitch < sf->w * 4u) continue;
++        const u32 lim = sf->location == RSX_LOCATION_LOCAL ? 64u : 128u;
++        if (sf->w > lim || sf->h > lim || sf->last_use != g.frames) continue;
++        /* G8B8 (0xA) keeps the program's green and blue, two bytes a pixel. */
++        const int gb = sf->color_format == 0xAu;
++        const u32 bpp = gb ? 2u : 4u;
++        const u32 pitch = sf->pitch ? sf->pitch : sf->w * bpp;
++        if (pitch < sf->w * bpp) continue;
+         const u32 ea = cellGcmResolveLocated(sf->location == RSX_LOCATION_LOCAL, sf->offset);
+         if (!ea) continue;
+         /* Without waiting for the GPU when the backend can (a frame or two old; auto exposure does
+@@ -6493,7 +7005,8 @@ static void eng_small_rt_writeback(void)
+         for (u32 y = 0; y < sf->h; y++) {
+             u8* d = vm_base + ea + y * pitch;
+             const u8* q = buf + (size_t)y * sf->w * 4u;
+-            for (u32 x = 0; x < sf->w; x++, q += 4, d += 4) { d[0] = q[3]; d[1] = q[0]; d[2] = q[1]; d[3] = q[2]; }
++            if (gb) for (u32 x = 0; x < sf->w; x++, q += 4, d += 2) { d[0] = q[1]; d[1] = q[2]; }
++            else for (u32 x = 0; x < sf->w; x++, q += 4, d += 4) { d[0] = q[3]; d[1] = q[0]; d[2] = q[1]; d[3] = q[2]; }
+         }
+         /* RSX_SMALL_RT_LOG=<frames>: every that many frames, each written-back
+          * target's min / mean / max of its first channel (R) -- what a title
+@@ -6532,6 +7045,57 @@ static void eng_small_rt_writeback(void)
+     }
+ }
+ 
++/* A 1:1 copy (NV3089) out of a colour target into guest memory. The target
++ * lives only in a host image, so the guest's own bytes behind it are stale:
++ * read the rectangle back and store it in the target's guest layout. Puppeteer
++ * copies its lit scene to main memory this way every frame for the SPU's
++ * anti-aliasing and composites from the result; without it the scene was
++ * black behind the menus. `offset` is the RSX local offset of the rectangle's
++ * first pixel, 4 bytes a pixel. Returns 1 when it was a target and was copied. */
++int rsx_draw_engine_copy_to_guest(u32 offset, u32 pitch, u32 w, u32 h, u8* dst, u32 dst_pitch)
++{
++    if (!g.be || !g.be->readback || !pitch || !w || !h || !dst || dst_pitch < w * 4u) return 0;
++    for (u32 i = 0; i < g.n_surfaces; i++) {
++        eng_surface* sf = &g.surfaces[i];
++        if (!sf->handle || sf->location != RSX_LOCATION_LOCAL || sf->fmt != RSX_BE_FMT_R8G8B8A8 ||
++            sf->color_format == 0xAu || sf->pitch != pitch || offset < sf->offset) continue;
++        const u32 d = offset - sf->offset, y = d / pitch, x = (d % pitch) / 4u;
++        if ((d & 3u) || y >= sf->h || x >= sf->w || w > sf->w - x || h > sf->h - y) continue;
++        { extern u8* vm_base;
++          rsx_guest_copy_fn fn = g_rsx_guest_copy;
++          if (fn && s_gcopy.handle && s_gcopy.surface == i && s_gcopy.frame == g.frames && x) return 1;   /* the frame's next strip */
++          s_gcopy.handle = 0;
++          if (fn && !x && !y && h == sf->h) {
++              const u32 ea = (u32)(dst - vm_base);
++              s_gcopy.handle = fn(g.be, sf->handle, sf->w, sf->h, (u32)sf->fmt, ea);
++              g.vp_cb_bound = 0;
++              if (s_gcopy.handle) {
++                  s_gcopy.surface = i; s_gcopy.frame = g.frames; s_gcopy.ea = ea; s_gcopy.w = sf->w; s_gcopy.h = sf->h;
++                  sf->last_use = g.frames; s_targets_gen++;
++                  return 1;
++              }
++          } }
++        static u8* buf; static size_t cap;
++        const size_t need = (size_t)w * h * 4u;
++        if (cap < need) { u8* n = (u8*)realloc(buf, need); if (!n) return 0; buf = n; cap = need; }
++        if (s_dtrace_frame >= 0 && (long)g.frames >= s_dtrace_frame && (long)g.frames < s_dtrace_frame + s_dtrace_len)
++            fprintf(stderr, "[draw-trace] f%u COPY s%u %ux%u at %u,%u -> guest memory\n", g.frames, i, w, h, x, y);
++        /* The draws recorded so far must have run: a readback on its own sees
++         * the target as the last submitted frame left it. */
++        if (g.be->submit_and_wait) g.be->submit_and_wait(g.be->user, RSX_BE_FLUSH_GUEST_REFERENCE);
++        g.be->readback(g.be->user, sf->handle, x, y, w, h, buf, w * 4u);
++        for (u32 r = 0; r < h; r++) {
++            u32* q = (u32*)(dst + (size_t)r * dst_pitch);
++            const u32* p = (const u32*)(buf + (size_t)r * w * 4u);
++            /* R,G,B,A bytes -> A,R,G,B bytes: a byte rotate on a little-endian host */
++            for (u32 k = 0; k < w; k++) q[k] = (p[k] << 8) | (p[k] >> 24);
++        }
++        sf->last_use = g.frames;
++        return 1;
++    }
++    return 0;
++}
++
+ static int s_alpha_reset_on_flip;
+ 
+ static void eng_present(u32 buffer_id)
+@@ -6551,6 +7115,9 @@ static void eng_present(u32 buffer_id)
+     g.last_present_surface = target;
+     g.surfaces[target].last_use = g.frames;
+     s_blank_geo = 0;
++    { rsx_dbg_present_fn dbg = g_rsx_dbg_present;
++      if (dbg) { dbg(g.be, g.surfaces[target].handle, g.surfaces[target].w, g.surfaces[target].h, (u32)g.surfaces[target].fmt);
++                 g.vp_cb_bound = 0; } }   /* it staged constants of its own */
+     g.be->present(g.be->user, g.surfaces[target].handle);
+ #ifdef _WIN32
+     rsx_dlss_flip();
+@@ -6582,6 +7149,9 @@ static void eng_present(u32 buffer_id)
+       } }
+     /* Every 5 s: presents per second and frame times, worst included -- the
+      * numbers a player feels. RSX_FRAMETIME=0 turns the line off. */
++#ifndef _WIN32   /* test: welk beeld */
++    if (!(g.frames % 5)) { FILE* tf = fopen("/tmp/frame", "w"); if (tf) { fprintf(tf, "%u\n", g.frames); fclose(tf); } }
++#endif
+     { static int on = -1; static double win_start, last, worst, first; static u32 n, slow;
+       if (on < 0) { const char* e = getenv("RSX_FRAMETIME"); on = !(e && e[0] == '0'); }
+       if (on) {
+@@ -6634,6 +7204,7 @@ static void eng_present(u32 buffer_id)
+                   f0 = f; s0 = s_tex_skips_total;
+               }
+               fputc('\n', stderr);
++              g_rsx_slow_windows = n >= 60 && span / n > 0.040 ? g_rsx_slow_windows + 1 : 0;
+               win_start = now; worst = 0.0; n = 0; slow = 0;
+           }
+       } }
+@@ -6720,6 +7291,7 @@ static void eng_present(u32 buffer_id)
+       if (req) { FILE* rf = fopen(req, "rb");
+           if (rf) { long n = 0; if (fscanf(rf, "%ld", &n) != 1) n = 0; fclose(rf); remove(req);
+               eng_dtrace_len(); if (n > 0) s_dtrace_len = n;
++              if (getenv("RSX_SURF_DUMP_DIR")) eng_surface_dump_now();   /* the surfaces of the frame before it */
+               s_dtrace_frame = (long)g.frames + 1;
+               fprintf(stderr, "[draw-trace] request: tracing frames %ld..%ld\n", s_dtrace_frame, s_dtrace_frame + s_dtrace_len - 1); } } }
+     /* Frame capture (rsx_capture.h): starts, counts and ends at presents. */
+@@ -6740,6 +7312,7 @@ static void eng_present(u32 buffer_id)
+       rsx_capture_present(g.frames, cmean, g.rsx.regs, RSX_DSP_NUM_REGS, g.rsx.vp, RSX_DSP_VP_WORDS,
+                           &g.rsx.constants[0][0], RSX_DSP_NUM_CONSTANTS * 4u, &db[0][0], 8); }
+     g.frames++;
++    eng_guest_warm_step();
+     g_rsx_engine_frame = g.frames;
+     /* RSX_ALPHA_RESET_ON_FLIP=1: reset M_ALPHA_FUNC to GREATER (0x204) and
+      * M_ALPHA_REF to 0 at each present. Engines that cache GCM state on the
+diff --git a/libs/video/rsx_draw_engine.h b/libs/video/rsx_draw_engine.h
+index 80d9360..6b350d2 100644
+--- a/libs/video/rsx_draw_engine.h
++++ b/libs/video/rsx_draw_engine.h
+@@ -588,6 +588,7 @@ u32  rsx_draw_engine_guest_draws(void);
+  * two. Zero when nothing has been presented or the surface is not an
+  * 8-bit-per-channel one. */
+ u32  rsx_draw_engine_readback_center(void);
++int  rsx_draw_engine_copy_to_guest(u32 offset, u32 pitch, u32 w, u32 h, u8* dst, u32 dst_pitch);
+ 
+ /* ---- pieces the engine exposes for its own tests ------------------------ */
+ /*
+diff --git a/libs/video/rsx_fp_decompiler.c b/libs/video/rsx_fp_decompiler.c
+index 1edafbc..0eca131 100644
+--- a/libs/video/rsx_fp_decompiler.c
++++ b/libs/video/rsx_fp_decompiler.c
+@@ -11,6 +11,7 @@
+ 
+ #include <stdlib.h>
+ #include "rsx_fp_decompiler.h"
++#include "rsx_texture_layout.h"
+ #include <stdio.h>
+ #include <string.h>
+ #include "ps3emu/log_first.h"
+@@ -96,6 +97,9 @@ const char* rsx_fp_opcode_name(u32 op)
+     case OP_TXL: return "TXL"; case OP_TXB: return "TXB"; case OP_RFL: return "RFL";
+     case OP_DIV: return "DIV"; case OP_DP2: return "DP2"; case OP_NRM: return "NRM";
+     case OP_DIVSQ: return "DIVSQ"; case OP_LIF: return "LIF";
++    case OP_PK2H: return "PK2H"; case OP_UP2H: return "UP2H"; case OP_PK4UB: return "PK4UB";
++    case OP_UP4UB: return "UP4UB"; case OP_PK2US: return "PK2US"; case OP_UP2US: return "UP2US";
++    case OP_PK4B: return "PK4B"; case OP_UP4B: return "UP4B";
+     case OP_FENCT: return "FENCT"; case OP_FENCB: return "FENCB";
+     default:     return "?";
+     }
+@@ -796,7 +800,7 @@ void rsx_fp_set_texel_ops(const u32* ops)
+     s_texop_mask = 0;
+     for (u32 u = 0; u < 16; u++) {
+         s_texop[u] = ops ? ops[u] : 0;
+-        if (s_texop[u] & 0xFFu) s_texop_mask |= 1u << u;
++        if (s_texop[u] & 0x2FFu) s_texop_mask |= 1u << u;
+     }
+ }
+ 
+@@ -1164,6 +1168,33 @@ static int rsx_fp_decompile_internal(
+         case OP_COS: snprintf(rhs, sizeof(rhs), "cos((%s).x)", a); break;
+         case OP_SIN: snprintf(rhs, sizeof(rhs), "sin((%s).x)", a); break;
+         case OP_POW: snprintf(rhs, sizeof(rhs), "pow((%s).x, (%s).x)", a, b); break;
++        /* Pack / unpack (GL_NV_fragment_program): two halves, two unsigned
++         * shorts or four unsigned bytes in the bits of one float, the first
++         * component in the low bits; a pack is written to every lane, a
++         * two-component unpack comes back as xyxy. Puppeteer splits its depth
++         * over an RGBA8 target with PK2US + UP4UB: skipped, everything lit
++         * from that target came out black. PK4B / UP4B (0x13 / 0x14) are still
++         * reported below. */
++        case OP_PK2H:
++            snprintf(rhs, sizeof(rhs), "(asfloat(f32tof16((%s).x) | (f32tof16((%s).y) << 16))).xxxx", a, a);
++            break;
++        case OP_PK2US:
++            snprintf(rhs, sizeof(rhs),
++                     "(asfloat(uint(round(saturate((%s).x) * 65535.0)) | (uint(round(saturate((%s).y) * 65535.0)) << 16))).xxxx", a, a);
++            break;
++        case OP_PK4UB:
++            snprintf(rhs, sizeof(rhs),
++                     "(asfloat(dot(uint4(round(saturate(%s) * 255.0)), uint4(1u, 256u, 65536u, 16777216u)))).xxxx", a);
++            break;
++        case OP_UP2H:
++            snprintf(rhs, sizeof(rhs), "f16tof32((asuint((%s).x) >> uint2(0u, 16u)) & 0xFFFFu).xyxy", a);
++            break;
++        case OP_UP2US:
++            snprintf(rhs, sizeof(rhs), "(float2((asuint((%s).x) >> uint2(0u, 16u)) & 0xFFFFu) / 65535.0).xyxy", a);
++            break;
++        case OP_UP4UB:
++            snprintf(rhs, sizeof(rhs), "(float4((asuint((%s).x) >> uint4(0u, 8u, 16u, 24u)) & 0xFFu) / 255.0)", a);
++            break;
+         case OP_DIV:
+             if (ps3_env_once("RSX_FP_SAFE_DIV"))
+                 snprintf(rhs, sizeof(rhs), "((%s).x != 0.0 ? (%s) / (%s).x : (float4)0.0)", b, a, b);
+@@ -1761,12 +1792,25 @@ static int rsx_fp_decompile_internal(
+      *            channel is a biased signed value, (x*255 - 128) / 127 --
+      *            UE3's compressed normal maps rely on it.
+      * s_texop[u]: bits 0-3 gamma (R G B A), 4-7 expand (R G B A), 8 the
+-     * format has 16-bit channels. */
++     * format has 16-bit channels, 9 the image is a G8B8 target (10: read as
++     * X16) with the crossbar in 16-31. */
+     for (u32 u = 0; u < 16; u++) {
+         if (!((s_texop_mask >> u) & 1u)) continue;
+         const u32 o = s_texop[u];
+         char fn[900]; int n = 0;
+         n += snprintf(fn + n, sizeof fn - n, "float4 rsx_texop%u(float4 v) {\n", u);
++        if (o & 0x200u) {
++            /* A G8B8 target in an RGBA8 host image, read as G8B8 or as X16. */
++            static const char* const lane[6] = { "p.r", "p.g", "p.b", "p.a", "0.0", "1.0" };
++            u8 sel[4]; rsx_texture_component_remap(o >> 16, 0x85u, sel);   /* A,R,G,B */
++            n += snprintf(fn + n, sizeof fn - n,
++                (o & 0x400u)
++                ? "    float x = dot(floor(v.gb * 255.0 + 0.5), float2(256.0, 1.0)) / 65535.0;\n"
++                  "    float4 p = float4(1.0, x, 1.0, x);\n"
++                : "    float4 p = v.bgbg;\n");
++            n += snprintf(fn + n, sizeof fn - n, "    v = float4(%s, %s, %s, %s);\n",
++                          lane[sel[1] % 6u], lane[sel[2] % 6u], lane[sel[3] % 6u], lane[sel[0] % 6u]);
++        }
+         if (o & 0xFu)
+             n += snprintf(fn + n, sizeof fn - n,
+                 "    float4 lin = lerp(v / 12.92, pow(max((v + 0.055) / 1.055, 0.0), 2.4), step(0.04045, v));\n"
+diff --git a/libs/video/rsx_fp_decompiler.h b/libs/video/rsx_fp_decompiler.h
+index 0896f8d..ce2e796 100644
+--- a/libs/video/rsx_fp_decompiler.h
++++ b/libs/video/rsx_fp_decompiler.h
+@@ -152,7 +152,9 @@ void rsx_fp_set_unnorm_units(u32 mask, const u32 dim[][3]);
+ /* Texel conversions for the NEXT decompile call, one word per unit: bits 0-3
+  * convert the R, G, B, A of every sample from sRGB to linear (TEXTURE_ADDRESS
+  * gamma), bits 4-7 expand them from biased unsigned to signed (UNSIGNED_REMAP
+- * BIASED), bit 8 says the format's channels are 16-bit. NULL clears. Set from
++ * BIASED), bit 8 says the format's channels are 16-bit, bit 9 that the image is
++ * a G8B8 render target kept as RGBA8 and bound unswizzled (bit 10: sampled as
++ * X16), its crossbar in bits 16-31. NULL clears. Set from
+  * the textures bound at draw time, key the pipeline on it, reset after. */
+ void rsx_fp_set_texel_ops(const u32* ops);
+ /* For the NEXT decompile call: clamp the first colour export's alpha to
+diff --git a/libs/video/rsx_present_pace.c b/libs/video/rsx_present_pace.c
+index 6710918..8a396db 100644
+--- a/libs/video/rsx_present_pace.c
++++ b/libs/video/rsx_present_pace.c
+@@ -37,8 +37,16 @@ static void read_env(void)
+     s_env = !e || !*e ? 2 : (e[0] == '0' ? 0 : 1);
+ }
+ 
++static volatile int s_pair;
++static double s_due;
++void rsx_present_pair(int on) { s_pair = on ? 1 : 0; if (!on) s_due = 0.0; }
++int rsx_present_pair_on(void) { return s_pair; }
++void rsx_present_due(double at) { s_due = at; }
++double rsx_present_take_due(void) { const double d = s_due; s_due = 0.0; return d; }
++
+ int rsx_present_pace_on(void)
+ {
++    if (s_pair) return 1;
+     if (s_env < 0) read_env();
+     return s_env == 1 || (s_env == 2 && s_host_on);
+ }
+@@ -101,8 +109,12 @@ static int wait_until(double t)
+     }
+ }
+ 
++double rsx_present_clock(void) { return now_s(); }
++void rsx_present_wait_due(double at) { if (at > 0.0 && at - now_s() < 0.1) wait_until(at); }
++
+ void rsx_present_pace(void)
+ {
++    if (s_pair) return;
+     enum { HIST = 8 };
+     static double hist[HIST];          /* the last arrival intervals */
+     static int hist_n, hist_at;
+diff --git a/libs/video/rsx_present_pace.h b/libs/video/rsx_present_pace.h
+index 0f95dba..c28d6d4 100644
+--- a/libs/video/rsx_present_pace.h
++++ b/libs/video/rsx_present_pace.h
+@@ -66,6 +66,16 @@ void rsx_present_pace(void);
+  * it returns at once (now and until this is turned off again). */
+ void rsx_present_pace_hurry(int on);
+ 
++/* A host that puts generated frames between the title's own (two presents a
++ * frame): on, every present goes through the presenting thread at sync
++ * interval 1, and shows at the moment named for it. The walker's thread. */
++void rsx_present_pair(int on);
++int  rsx_present_pair_on(void);
++void rsx_present_due(double at);       /* the next present: not before (rsx_present_clock; 0 = at once) */
++double rsx_present_take_due(void);     /* the backend, handing that present over */
++void rsx_present_wait_due(double at);  /* the presenting thread */
++double rsx_present_clock(void);        /* seconds */
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/libs/video/rsx_shader_spirv.cpp b/libs/video/rsx_shader_spirv.cpp
+index fab39e5..44ea5b0 100644
+--- a/libs/video/rsx_shader_spirv.cpp
++++ b/libs/video/rsx_shader_spirv.cpp
+@@ -33,13 +33,15 @@ void put_log(char* log, u32 log_size, const char* what, const char* detail)
+     snprintf(log, log_size, "%s%s%s", what ? what : "", (what && detail && *detail) ? ": " : "", detail ? detail : "");
+ }
+ 
+-std::once_flag s_init_once;
+ bool s_init_ok;
+ 
+ /* One translation through glslang. False with the reason in `log`. */
+ bool translate(const char* hlsl, int stage, std::vector<unsigned int>& spirv, char* log, u32 log_size)
+ {
+-    std::call_once(s_init_once, [] { s_init_ok = glslang::InitializeProcess(); });
++    /* Not std::call_once: libstdc++ on MinGW keeps its state in emulated TLS,
++     * which clang does not link against. */
++    static const bool init = [] { s_init_ok = glslang::InitializeProcess(); return true; }();
++    (void)init;
+     if (!s_init_ok) { put_log(log, log_size, "glslang", "InitializeProcess failed"); return false; }
+ 
+     const EShLanguage lang = stage == RSX_SPV_STAGE_VERTEX ? EShLangVertex : EShLangFragment;
+diff --git a/libs/video/rsx_texture_layout.c b/libs/video/rsx_texture_layout.c
+index e79dcd8..34f61fe 100644
+--- a/libs/video/rsx_texture_layout.c
++++ b/libs/video/rsx_texture_layout.c
+@@ -360,7 +360,8 @@ void rsx_texture_component_remap(u32 control1, u32 rsx_fmt, u8 out[4])
+      * resource whose byte is presented as R, G and B with an opaque A, which
+      * is what the D3D12 live engine's CPU decode builds (decode_texel); read
+      * through lanes_argb its B source would be component 2, always zero.
+-     * X16 is one 16-bit channel decoded to R16 and is presented the same way:
++     * X16 is one 16-bit channel decoded to R16, presented as {X,1,X,1} (RPCS3
++     * VKFormats.cpp): Puppeteer's lights read their depth from its alpha, and
+      * God of War: Ascension samples its X16 font atlas through crossbar 0xAAEE
+      * (every output from G or B), which read zeros -- all menu text invisible.
+      * The depth formats decode to one channel and present it on every source
+@@ -371,6 +372,7 @@ void rsx_texture_component_remap(u32 control1, u32 rsx_fmt, u8 out[4])
+     static const u8 lanes_argb[4]  = {3, 0, 1, 2};
+     static const u8 lanes_g8b8[4]  = {1, 0, 1, 0};
+     static const u8 lanes_b8[4]    = {RSX_REMAP_ONE, 0, 0, 0};
++    static const u8 lanes_x16[4]   = {0, RSX_REMAP_ONE, 0, RSX_REMAP_ONE};
+     static const u8 lanes_depth[4] = {0, 0, 0, 0};
+     /* Y16_X16_FLOAT (0x9F): Y is the high half of the big-endian word, X the
+      * low half, and decode keeps memory order (resource 0 = Y, 1 = X), while
+@@ -379,7 +381,8 @@ void rsx_texture_component_remap(u32 control1, u32 rsx_fmt, u8 out[4])
+     const u32 base = rsx_fmt & 0x9Fu;
+     const u8* src2res = (base == 0x9Fu) ? lanes_y16x16f
+                       : (base == 0x8Bu) ? lanes_g8b8
+-                      : (base == 0x81u || base == 0x94u) ? lanes_b8
++                      : (base == 0x81u) ? lanes_b8
++                      : (base == 0x94u) ? lanes_x16
+                       : (base >= 0x90u && base <= 0x93u) ? lanes_depth : lanes_argb;
+ 
+     if (!(control1 & 0xFFFFu)) control1 = 0xAAE4u;   /* unset -> identity */
+diff --git a/libs/video/rsx_vertex_compact.c b/libs/video/rsx_vertex_compact.c
+index 27e3c5e..45f95dc 100644
+--- a/libs/video/rsx_vertex_compact.c
++++ b/libs/video/rsx_vertex_compact.c
+@@ -1,3 +1,10 @@
++/* MinGW (GCC and clang) ignores __declspec(thread) without a word: the
++ * variable would be shared by every thread. */
++#ifdef _MSC_VER
++#  define PS3_WIN_TLS __declspec(thread)
++#else
++#  define PS3_WIN_TLS __thread
++#endif
+ #include "rsx_vertex_compact.h"
+ #include "rsx_commands.h"
+ #include "rsx_vertex_formats.h"
+@@ -443,8 +450,8 @@ static inline const u8* rsx_fa_source(const rsx_vertex_fetch_plan* plan,
+  * work. Same values as the general loops. A port may clear g_rsx_vfetch_fast (live A/B). */
+ volatile int g_rsx_vfetch_fast = 1;
+ #if defined(_MSC_VER)
+-static __declspec(thread) u32* s_fa_off;
+-static __declspec(thread) u32 s_fa_off_cap;
++static PS3_WIN_TLS u32* s_fa_off;
++static PS3_WIN_TLS u32 s_fa_off_cap;
+ #else
+ static __thread u32* s_fa_off;
+ static __thread u32 s_fa_off_cap;
+diff --git a/libs/video/rsx_vulkan_encode.inc b/libs/video/rsx_vulkan_encode.inc
+index f3866b1..6c431fb 100644
+--- a/libs/video/rsx_vulkan_encode.inc
++++ b/libs/video/rsx_vulkan_encode.inc
+@@ -367,6 +367,9 @@ static void eng_ms_refresh(u32 h)
+     VkViewport vp = { 0.0f, (float)o->h, (float)o->w, -(float)o->h, 0.0f, 1.0f };
+     VkRect2D sc = { { 0, 0 }, { o->w, o->h } };
+     vkCmdSetViewport(s_cmd, 0, 1, &vp);
++#ifndef _WIN32   /* test: het bestand /tmp/leeg zet het tekenen uit, om de rekentijd te meten */
++    { extern int access(const char*, int); static unsigned c; static int leeg; if (!(c++ & 0)) leeg = !access("/tmp/leeg", 0); if (leeg) sc.extent.width = sc.extent.height = 1; }
++#endif
+     vkCmdSetScissor(s_cmd, 0, 1, &sc);
+     vkCmdSetStencilReference(s_cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0);
+     vkCmdSetPrimitiveTopology(s_cmd, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+@@ -581,6 +584,9 @@ static void eng_encode_draw(const EngRecord* r)
+     VkViewport vp; VkRect2D sc;
+     eng_vp_sc(r, scaled, tw, th, &vp, &sc);
+     vkCmdSetViewport(s_cmd, 0, 1, &vp);
++#ifndef _WIN32   /* test: het bestand /tmp/leeg zet het tekenen uit, om de rekentijd te meten */
++    { extern int access(const char*, int); static unsigned c; static int leeg; if (!(c++ & 0)) leeg = !access("/tmp/leeg", 0); if (leeg) sc.extent.width = sc.extent.height = 1; }
++#endif
+     vkCmdSetScissor(s_cmd, 0, 1, &sc);
+     vkCmdSetStencilReference(s_cmd, VK_STENCIL_FACE_FRONT_AND_BACK, r->stencil_ref);
+     vkCmdSetDepthBias(s_cmd, r->depth_bias, 0.0f, r->depth_slope);
+@@ -651,6 +657,9 @@ static void eng_present_pass(VkPipeline pso, u32 src_h, u32 dst_h)
+     VkViewport vp = { 0.0f, (float)dst->h, (float)dst->w, -(float)dst->h, 0.0f, 1.0f };
+     VkRect2D sc = { { 0, 0 }, { dst->w, dst->h } };
+     vkCmdSetViewport(s_cmd, 0, 1, &vp);
++#ifndef _WIN32   /* test: het bestand /tmp/leeg zet het tekenen uit, om de rekentijd te meten */
++    { extern int access(const char*, int); static unsigned c; static int leeg; if (!(c++ & 0)) leeg = !access("/tmp/leeg", 0); if (leeg) sc.extent.width = sc.extent.height = 1; }
++#endif
+     vkCmdSetScissor(s_cmd, 0, 1, &sc);
+     vkCmdSetStencilReference(s_cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0);
+     vkCmdSetPrimitiveTopology(s_cmd, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST); s_cur_topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+@@ -704,6 +713,9 @@ static void eng_encode_depth_resolve(const EngRecord* r)
+     VkViewport vp = { 0.0f, (float)dst->h, (float)dst->w, -(float)dst->h, 0.0f, 1.0f };
+     VkRect2D sc = { { 0, 0 }, { dst->w, dst->h } };
+     vkCmdSetViewport(s_cmd, 0, 1, &vp);
++#ifndef _WIN32   /* test: het bestand /tmp/leeg zet het tekenen uit, om de rekentijd te meten */
++    { extern int access(const char*, int); static unsigned c; static int leeg; if (!(c++ & 0)) leeg = !access("/tmp/leeg", 0); if (leeg) sc.extent.width = sc.extent.height = 1; }
++#endif
+     vkCmdSetScissor(s_cmd, 0, 1, &sc);
+     vkCmdSetStencilReference(s_cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0);
+     vkCmdSetPrimitiveTopology(s_cmd, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST); s_cur_topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+@@ -1125,13 +1137,15 @@ static void eng_submit_and_wait(void* user, u32 reason) { (void)user; (void)reas
+ 
+ static VkBuffer s_rb_buf; static MemAlloc s_rb_mem; static u32 s_rb_cap;
+ 
++/* A capture at the size it was drawn: x, y, w and h are then in the target's own pixels. */
++int g_rsx_readback_host;
+ static void eng_readback(void* user, u32 surface, u32 x, u32 y, u32 w, u32 h, void* out, u32 out_pitch)
+ {
+     (void)user;
+     EngObj* o = eng_owner(surface);
+     if (!o || !out || !out_pitch || !w || !h || !s_ready || o->kind == OBJ_DEPTH) return;
+     const u32 gw = w, gh = h;
+-    const int scaled = o->gw && o->gh && (o->gw != o->w || o->gh != o->h);
++    const int scaled = !g_rsx_readback_host && o->gw && o->gh && (o->gw != o->w || o->gh != o->h);
+     if (scaled) {
+         if (x + w > o->gw || y + h > o->gh) return;
+         const u32 x0 = (u32)((u64)x * o->w / o->gw), x1 = (u32)((u64)(x + w) * o->w / o->gw);
+@@ -1889,7 +1903,7 @@ int rsx_vulkan_engine_init(u32 width, u32 height, const char* title)
+     if (!hl || !*hl) hl = getenv("PS3RECOMP_D3D12_HEADLESS");
+     s_headless = (hl && *hl && *hl != '0');
+     s_width = width ? width : 1280; s_height = height ? height : 720;
+-    { const char* v = getenv("RSX_VSYNC"); if (v && *v) s_vsync = atoi(v) ? 1 : 0; }
++    { const char* v = getenv("RSX_VSYNC"); if (v && *v) s_vsync = atoi(v) == 1 ? 1 : 0; }
+     eng_read_scale();
+ #ifdef _WIN32
+     { HMODULE u32m = GetModuleHandleA("user32.dll");
+@@ -1991,6 +2005,7 @@ static void eng_rescale(void)
+         if (o->retired || !o->img || !o->gw || !o->gh) continue;
+         if (o->kind != OBJ_COLOR && o->kind != OBJ_DEPTH) continue;
+         const int was = o->w != o->gw || o->h != o->gh;
++        if (o->fixed) continue;
+         const int now = eng_scales(o->gw, o->gh);
+         if (!was && !now) continue;
+         const u32 nw = now ? sc_dim(o->gw) : o->gw, nh = now ? sc_dim(o->gh) : o->gh;
+@@ -2058,7 +2073,7 @@ static void eng_display_reload(void)
+     const int hdr_new = s_hdr_want != ohdr || s_hdr_force;
+     s_hdr_force = 0;
+     if (!hdr_new && s_hdr_on) { const rsx_hdr_display d = rsx_hdr_display_query(s_hwnd); eng_hdr_levels(&d); }
+-    { const char* v = getenv("RSX_VSYNC"); s_vsync = (v && *v) ? (atoi(v) ? 1 : 0) : 1; }
++    { const char* v = getenv("RSX_VSYNC"); s_vsync = (v && *v) ? (atoi(v) == 1 ? 1 : 0) : 1; }
+     eng_read_scale();
+     { const char* dm = getenv("RSX_DISPLAY");
+       const char* fs = getenv("RSX_FULLSCREEN");
+diff --git a/libs/video/rsx_vulkan_engine.c b/libs/video/rsx_vulkan_engine.c
+index 14bc932..bbca552 100644
+--- a/libs/video/rsx_vulkan_engine.c
++++ b/libs/video/rsx_vulkan_engine.c
+@@ -187,6 +187,7 @@ static PFN_vkDestroyDebugUtilsMessengerEXT vkDestroyDebugUtilsMessengerEXT;
+ /* ---- internal resolution (as rsx_d3d12_engine.c) ---------------------------- */
+ 
+ static float s_scale = 1.0f;
++extern int g_rsx_target_fixed;              /* rsx_debug_view.h */
+ extern volatile int g_rsx_display_reload;   /* rsx_draw_engine.c */
+ /* Colour and depth targets made without a seed, zeroed before anything else
+  * in the next list (eng_encode_records). A D3D12 committed resource arrives
+@@ -237,6 +238,7 @@ typedef struct {
+     u32 w, h, mips, faces;     /* host pixels */
+     u32 gw, gh;                /* guest pixels */
+     VkImageLayout layout;      /* the owner's */
++    int fixed;                 /* made at the size asked for (g_rsx_target_fixed); a rescale leaves it alone */
+     int retired;
+     VkComponentSwizzle sample_alpha; /* logical alpha's physical component for a view */
+     /* MSAA: the multisampled twin a 3D pass draws into (eng_ms_*), resolved
+@@ -1389,6 +1391,8 @@ static VkShaderModule eng_module(const char* hlsl, int stage, const char* what)
+     if (!n) {
+         static int k = 0;
+         if (k < 32 && ++k) fprintf(stderr, "[rsx engine/vulkan] %s: HLSL -> SPIR-V failed: %.900s\n", what, log);
++        /* PS3RECOMP_BAD_SHADER=<file>: the text that failed. */
++        { const char* bf = getenv("PS3RECOMP_BAD_SHADER"); FILE* o = bf && *bf ? fopen(bf, "w") : NULL; if (o) { fputs(hlsl, o); fclose(o); } }
+         return VK_NULL_HANDLE;
+     }
+     VkShaderModuleCreateInfo mi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+@@ -1980,14 +1984,14 @@ static u32 eng_color_target_create(void* user, rsx_be_format fmt, u32 w, u32 h,
+     (void)user;
+     if (!w || !h) return 0;
+     const VkFormat vf = eng_vkfmt(fmt);
+-    const int scaled = eng_scales(w, h);
++    const int scaled = !g_rsx_target_fixed && eng_scales(w, h);
+     const u32 sw = scaled ? sc_dim(w) : w, sh = scaled ? sc_dim(h) : h;
+     const u32 handle = eng_image(OBJ_COLOR, vf, sw, sh, 1, 1,
+                                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                  VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+     if (!handle) return 0;
+     EngObj* o = &s_obj[handle - 1];
+-    o->gw = w; o->gh = h;
++    o->gw = w; o->gh = h; o->fixed = g_rsx_target_fixed;
+     o->view = make_view(o->img, vf, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, k_identity);
+     o->att = make_view(o->img, vf, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, k_identity);
+     if (!seed || !seed_row_bytes) eng_clear_new(handle);
+diff --git a/runtime/memory/vm_watch.c b/runtime/memory/vm_watch.c
+index cf8c3fb..1b9f192 100644
+--- a/runtime/memory/vm_watch.c
++++ b/runtime/memory/vm_watch.c
+@@ -15,6 +15,13 @@
+  * same address, so a page protected for another reason still reaches the
+  * previous handler).
+  */
++/* MinGW (GCC and clang) ignores __declspec(thread) without a word: the
++ * variable would be shared by every thread. */
++#ifdef _MSC_VER
++#  define PS3_WIN_TLS __declspec(thread)
++#else
++#  define PS3_WIN_TLS __thread
++#endif
+ #include "vm_watch.h"
+ #include "vm_watch_hooks.h"
+ 
+@@ -176,8 +183,8 @@ static void wait_not_busy(size_t p)
+ }
+ 
+ #ifdef _WIN32
+-static __declspec(thread) uintptr_t t_last_fault;
+-static __declspec(thread) unsigned t_retries;
++static PS3_WIN_TLS uintptr_t t_last_fault;
++static PS3_WIN_TLS unsigned t_retries;
+ #else
+ static __thread uintptr_t t_last_fault;
+ static __thread unsigned t_retries;
+diff --git a/runtime/ppu/ppu_fs.cpp b/runtime/ppu/ppu_fs.cpp
+index 3627ee1..9a4af01 100644
+--- a/runtime/ppu/ppu_fs.cpp
++++ b/runtime/ppu/ppu_fs.cpp
+@@ -36,6 +36,9 @@
+ #include "../platform/win32_dirent.h"   /* <dirent.h>, or a Win32 stand-in */
+ #include "../platform/ps3_dev_flash.h"   /* ps3_dev_flash_path: PS3_DEV_FLASH may name several roots */
+ 
++/* A port that wants to know which files the title opens. */
++extern "C" { void (*g_fs_open_hook)(const char* path) = nullptr; }
++
+ /* Guest-resolving host backtrace (ppu_loader.cpp). Must be declared at file scope:
+  * `extern "C"` inside a function body is ill-formed in C++. */
+ extern "C" void ydkj_host_bt(const char* tag);
+@@ -415,6 +418,7 @@ static void cellFsOpen(ppu_context* ctx)
+             if (want && *want && strstr(gpath, want)) ydkj_host_bt("fs-open");
+           } }
+       else fprintf(stderr, "[fs] open '%s' -> fd %d\n", gpath, fd); }
++    if (g_fs_open_hook) g_fs_open_hook(gpath);
+     if (ps3_env_once("PS3_FSLOG_BT") && strstr(gpath, ".usm")) {
+         /* Resolve to GUEST functions (raw host RVAs are useless here): this tells us
+          * which criMv/criFs function opened the movie, so the reader-attach path
+diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
+index 8ef1b87..af85de9 100644
+--- a/runtime/spu/spu_channels.c
++++ b/runtime/spu/spu_channels.c
+@@ -311,8 +311,20 @@ void spu_stop(spu_context* ctx)
+  * lifted floating point must keep round to nearest with denormals. Double precision restores
+  * the default around itself inside a run. arm64 only; elsewhere the exact forms always run.
+  * Returns the FPCR to restore, or ~0 when nothing was changed. */
++#if defined(__x86_64__) || defined(_M_X64)
++#include <immintrin.h>
++/* Set by a title whose lifted SPU sources are built with SPU_FLOAT_RZ_X86 (spu_helpers.h). */
++int g_spu_float_rz_x86 = 0;
++#endif
+ static uint64_t spu_float_mode_enter(void)
+ {
++#if defined(__x86_64__) || defined(_M_X64)
++    if (!g_spu_float_rz_x86) return ~0ull;
++    const unsigned v = _mm_getcsr();
++    if (v == 0xFFC0u || (v & 0xFFC0u) == 0xFFC0u) return ~0ull;   /* nested run */
++    _mm_setcsr(0xFFC0u);   /* round toward zero, flush to zero, denormals are zero, no traps */
++    return v;
++#endif
+ #if defined(__aarch64__) && defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS)
+     static int s_on = -1;
+     int on = __atomic_load_n(&s_on, __ATOMIC_RELAXED);
+@@ -333,6 +345,9 @@ static uint64_t spu_float_mode_enter(void)
+ }
+ static void spu_float_mode_leave(uint64_t outer)
+ {
++#if defined(__x86_64__) || defined(_M_X64)
++    if (outer != ~0ull) _mm_setcsr((unsigned)outer);
++#endif
+ #if defined(__aarch64__) && defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS)
+     if (outer != ~0ull) __asm__ volatile("msr fpcr, %0" :: "r"(outer));
+ #else
+@@ -692,6 +707,16 @@ volatile unsigned g_spu_putllc_sync_hit = 0;
+  * consumed it) leaves only that timer. SPU_GETLLAR_BACKOFF=0: never sleep.
+  * SPU_GETLLAR_WAKE=0: the timer alone. */
+ #define SPU_LLAR_QUICK 512u
++/* SPU_LLAR_QUICK=<n>: that many looks instead. A sleep that nothing ends costs
++ * 1 ms, on Windows up to 2: tasks that wait for each other many times a frame
++ * (Puppeteer's collision tasks) are better off looking longer, where the host
++ * has the threads for it. Policy modules keep the default: they idle a lot. */
++static uint32_t spu_llar_quick(const spu_context* ctx)
++{
++    static uint32_t q;
++    if (!q) { const char* e = getenv("SPU_LLAR_QUICK"); q = e && atoi(e) > 64 ? (uint32_t)atoi(e) : SPU_LLAR_QUICK; }
++    return ctx->policy_mode ? SPU_LLAR_QUICK : q;
++}
+ int g_spu_llar_wake = -1;
+ static void spu_llar_poll_wait(spu_context* ctx, uint32_t ea)
+ {
+@@ -702,7 +727,19 @@ static void spu_llar_poll_wait(spu_context* ctx, uint32_t ea)
+     /* Under lockstep this thread holds the run token, which a wait would have
+      * to give up first; the timer is as it always was there. */
+     if (g_spu_llar_wake && !g_yz_lockstep_on) {
+-        if (ctx->llar_idle <= SPU_LLAR_QUICK) { SwitchToThread(); return; }
++        if (ctx->llar_idle <= spu_llar_quick(ctx)) { SwitchToThread(); return; }
++        /* SPU_LLAR_YIELD_US=<n>: keep yielding for that long before the first
++         * sleep. What is awaited is mostly another task's or the PPU's next
++         * step, tens of microseconds away; Windows sleeps 1.5 ms for "1". */
++        { static int s_yus = -1;
++          if (s_yus < 0) { const char* e = getenv("SPU_LLAR_YIELD_US"); s_yus = e ? atoi(e) : 0; }
++          if (s_yus > 0 && !ctx->policy_mode) {
++              static SPU_TLS uint64_t t0; static SPU_TLS const spu_context* who; static SPU_TLS uint32_t at;
++              const uint64_t now = spu_host_ns();
++              if (who != ctx || ctx->llar_idle <= at) t0 = now;   /* a new episode */
++              who = ctx; at = ctx->llar_idle;
++              if (now - t0 < (uint64_t)s_yus * 1000u) { SwitchToThread(); return; }
++          } }
+         AcquireSRWLockExclusive((SRWLOCK*)&ctx->ch_wait_lock);
+         __atomic_store_n(&ctx->ch_waiting, 1, __ATOMIC_SEQ_CST);
+         __atomic_thread_fence(__ATOMIC_SEQ_CST);   /* against spu_ch_wake's */
+@@ -1968,7 +2005,7 @@ static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa
+      * resolution and the first two usually miss, which is exactly the case a
+      * generation-keyed memo answers without walking the hash chain again. */
+     if (!ctx) return (spu_lifted_fn)spu_lookup_memoized(lsa, 0);
+-    for (unsigned slot = 0; slot < 4; ++slot)
++    for (unsigned slot = 0; slot < SPU_RESIDENT_SLOTS; ++slot)
+         if (ctx->resident_code[slot].image_id &&
+             lsa >= ctx->resident_code[slot].lsa &&
+             lsa - ctx->resident_code[slot].lsa < ctx->resident_code[slot].size) {
+@@ -2450,7 +2487,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+ {
+     uint32_t lsa = (uint32_t)(ls - ctx->ls);
+     spu_ovl_dump(ctx, ea, lsa, ls, size);
+-    for (unsigned slot = 0; slot < 4; ++slot) {
++    for (unsigned slot = 0; slot < SPU_RESIDENT_SLOTS; ++slot) {
+         if (!ctx->resident_code[slot].image_id) continue;
+         uint32_t base = ctx->resident_code[slot].lsa;
+         uint32_t end = base + ctx->resident_code[slot].size;
+@@ -2482,23 +2519,30 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+                 if (o->code && lsa != o->load_lsa) continue;
+                 /* A port's live A/B switch: leave images from this id up interpreted. */
+                 if (g_spu_ovl_skip_from && o->image_id >= g_spu_ovl_skip_from) continue;
+-                for (unsigned slot = 0; slot < 4; ++slot) {
+-                    /* A relocatable image takes over its own previous placement's slot: each load
+-                     * lands somewhere new, and stale copies would fill the slots. */
+-                    if (ctx->resident_code[slot].image_id && ctx->resident_code[slot].lsa != lsa &&
+-                        !(o->canon && ctx->resident_code[slot].image_id == o->image_id))
+-                        continue;
+-                    ctx->resident_code[slot].lsa = lsa;
+-                    ctx->resident_code[slot].size = o->span;
+-                    ctx->resident_code[slot].source_ea = ea;
+-                    ctx->resident_code[slot].image_id = o->image_id;
+-                    ctx->resident_code[slot].verify_state = o->code ? SPU_OVERLAY_PENDING : 0;
+-                    ctx->resident_code[slot].source_index = i;
+-                    ctx->resident_code[slot].canon = o->canon;
+-                    spu_dcache_residency_changed(ctx);
+-                    return;
++                /* The slot of the same address, else a free one, else the one loaded
++                 * longest ago. A relocatable image must not take over its own previous
++                 * placement: a job manager with two code buffers prefetches the next
++                 * job's module, often the same one, while the first copy still runs. */
++                unsigned slot = 0, best = 0;
++                uint32_t oldest = 0;
++                int found = 0;
++                for (slot = 0; slot < SPU_RESIDENT_SLOTS && !found; ++slot)
++                    if (ctx->resident_code[slot].image_id && ctx->resident_code[slot].lsa == lsa) { best = slot; found = 1; }
++                for (slot = 0; slot < SPU_RESIDENT_SLOTS && !found; ++slot)
++                    if (!ctx->resident_code[slot].image_id) { best = slot; found = 1; }
++                for (slot = 0; slot < SPU_RESIDENT_SLOTS && !found; ++slot) {
++                    const uint32_t age = ctx->resident_seq - ctx->resident_code[slot].seq + 1u;
++                    if (age > oldest) { oldest = age; best = slot; }
+                 }
+-                fprintf(stderr, "[spu-ovl] no free resident code span for image %d\n", o->image_id);
++                ctx->resident_code[best].lsa = lsa;
++                ctx->resident_code[best].size = o->span;
++                ctx->resident_code[best].source_ea = ea;
++                ctx->resident_code[best].image_id = o->image_id;
++                ctx->resident_code[best].verify_state = o->code ? SPU_OVERLAY_PENDING : 0;
++                ctx->resident_code[best].source_index = i;
++                ctx->resident_code[best].canon = o->canon;
++                ctx->resident_code[best].seq = ++ctx->resident_seq;
++                spu_dcache_residency_changed(ctx);
+                 return;
+             }
+             if (ctx->resident_ovl != o->image_id) {
+@@ -2919,6 +2963,18 @@ static int spu_smc_microstep(spu_context* ctx)
+         static long long s_n, s_steps; static double s_ms;
+         extern uint64_t g_spu_interp_steps;
+         const uint64_t t0 = spu_host_ns();
++        /* Every distinct entry the interpreter had to take, once: what to add
++         * to the lift (--extra-funcs), by image, address and first words. */
++        { static uint32_t seen[1024]; static int ns;
++          const uint32_t key = ((uint32_t)ctx->image_id << 18) ^ pc ^ 0x80000000u;
++          int k = 0; while (k < ns && seen[k] != key) k++;
++          if (k == ns && ns < 1024) { seen[ns] = key; ns++;
++              int ri = 0; uint32_t rb = 0;
++              for (unsigned q = 0; q < SPU_RESIDENT_SLOTS; ++q) if (ctx->resident_code[q].image_id && pc - ctx->resident_code[q].lsa < ctx->resident_code[q].size) { ri = ctx->resident_code[q].image_id; rb = ctx->resident_code[q].lsa; }
++              fprintf(stderr, "[spu-entry] img=%d pc=0x%05X module=%d+0x%X ret=0x%05X code=%08X %08X\n", ctx->image_id, pc, ri, ri ? pc - rb : 0u, return_pc,
++                      SPU_BSWAP32(*(const uint32_t*)(ctx->ls + pc)), SPU_BSWAP32(*(const uint32_t*)(ctx->ls + ((pc + 4) & SPU_LS_MASK))));
++              /* SPU_ENTRY_DUMP=<dir>: the whole local store at each of them, to lift the code from. */
++              { const char* dd = getenv("SPU_ENTRY_DUMP"); if (dd && *dd) { char pn[512]; snprintf(pn, sizeof pn, "%s/ls_%d_%05X.bin", dd, ctx->image_id, pc); FILE* df = fopen(pn, "wb"); if (df) { fwrite(ctx->ls, 1, 0x40000, df); fwrite(ctx->gpr, 16, 128, df); fclose(df); } } } } }
+         uint32_t result = spu_interp_run_until(ctx, pc, return_pc);
+         const double ms = (double)(spu_host_ns() - t0) / 1e6;
+         s_ms += ms; s_steps += (long long)g_spu_interp_steps;
+diff --git a/runtime/spu/spu_coherency.c b/runtime/spu/spu_coherency.c
+index b11cfad..06a4574 100644
+--- a/runtime/spu/spu_coherency.c
++++ b/runtime/spu/spu_coherency.c
+@@ -33,7 +33,7 @@ extern "C" {
+  * exclusion semantics, now shared. MSVC uses a bounded polite spin loop;
+  * POSIX spins briefly and then parks on a mutex (see below).
+  * ===========================================================================*/
+-#if defined(_MSC_VER)
++#if defined(_WIN32)   /* MSVC and MinGW */
+ #include <intrin.h>
+ #include <windows.h>   /* SwitchToThread */
+ static volatile long g_lockline = 0;
+@@ -64,12 +64,6 @@ void spu_lockline_lock(void)
+     }
+ }
+ void spu_lockline_unlock(void) { _InterlockedExchange(&g_lockline, 0); }
+-#elif defined(_WIN32)
+-/* Non-MSVC Windows keeps the plain spin, without a pthread dependency. */
+-#include <stdatomic.h>
+-static atomic_flag g_lockline = ATOMIC_FLAG_INIT;
+-void spu_lockline_lock(void)   { while (atomic_flag_test_and_set_explicit(&g_lockline, memory_order_acquire)) { } }
+-void spu_lockline_unlock(void) { atomic_flag_clear_explicit(&g_lockline, memory_order_release); }
+ #else
+ #include <pthread.h>
+ #include <time.h>
+diff --git a/runtime/spu/spu_context.h b/runtime/spu/spu_context.h
+index 62a8722..aadfee4 100644
+--- a/runtime/spu/spu_context.h
++++ b/runtime/spu/spu_context.h
+@@ -194,6 +194,7 @@ typedef struct spu_channel {
+ /* ---------------------------------------------------------------------------
+  * SPU execution context
+  * -----------------------------------------------------------------------*/
++#define SPU_RESIDENT_SLOTS 8
+ typedef struct spu_context {
+     /* 128 general-purpose 128-bit registers */
+     SPU_ALIGN16 u128 gpr[128];
+@@ -321,7 +322,9 @@ typedef struct spu_context {
+          * (spu_overlay_register_region_reloc): its functions are registered at
+          * canon + offset, wherever the title placed this copy. 0 = ordinary placed lift. */
+         uint32_t canon;
+-    } resident_code[4];
++        uint32_t seq;      /* load order, for eviction when every slot is taken */
++    } resident_code[SPU_RESIDENT_SLOTS];
++    uint32_t resident_seq;
+     /* Placement minus canonical base of the relocatable code running now (spu_lifter.py
+      * --reloc): lifted relocatable code adds it to every address it derives from its own
+      * pc. Set by the dispatcher on entry into such code; only that code reads it. */
+diff --git a/runtime/spu/spu_dma.h b/runtime/spu/spu_dma.h
+index e71de47..eb1423e 100644
+--- a/runtime/spu/spu_dma.h
++++ b/runtime/spu/spu_dma.h
+@@ -1735,7 +1735,11 @@ static int mfc_submit_full(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
+                   s_since = now;
+                   if (s_log) spu_dma_repeat_log_start(spu);
+               }
+-              if (now - s_since >= s_secs * 1000u) {
++              /* Never halt a policy module: a job manager whose list is open but
++               * empty re-reads the list header until the title publishes work,
++               * for as long as a level loads (Puppeteer's WWS particle list
++               * outlasted 30 s). Halting it strands the lane. */
++              if (now - s_since >= s_secs * 1000u && !spu->policy_mode) {
+                   s_rep = 0; s_since = 0;   /* re-arm: the chain may run this job again */
+                   extern void spu_halt(spu_context*);
+                   fprintf(stderr, "[spu-dma] img=%d pc=0x%05X: %u identical "
+diff --git a/runtime/spu/spu_helpers.h b/runtime/spu/spu_helpers.h
+index 112d0f3..a0f93a3 100644
+--- a/runtime/spu/spu_helpers.h
++++ b/runtime/spu/spu_helpers.h
+@@ -1034,6 +1034,65 @@ SPU__NV_INLINE u128 spu_fm(u128 a, u128 b) { return spu__nv_rz() ? spu__rz_fm(a,
+ SPU__NV_INLINE u128 spu_fma(u128 a, u128 b, u128 c)  { return SPU__NV_FMA(a, b, c, 0, 0); }            /* a*b + c */
+ SPU__NV_INLINE u128 spu_fms(u128 a, u128 b, u128 c)  { return SPU__NV_FMA(a, b, c, 0, 0x80000000u); }  /* a*b - c */
+ SPU__NV_INLINE u128 spu_fnms(u128 a, u128 b, u128 c) { return SPU__NV_FMA(a, b, c, 0x80000000u, 0); }  /* c - a*b */
++#elif defined(SPU_FLOAT_RZ_X86) && defined(__AVX2__) && defined(__FMA__) && !defined(SPU_SCALAR_HELPERS)
++/* SPU_FLOAT_RZ_X86 (per translation unit, with spu_float_mode_enter on x86): the lifted code runs
++ * with MXCSR at round toward zero, flush to zero and denormals are zero. In that mode the host's
++ * own single-precision add, multiply and fused multiply-add give the SPU's result bit for bit
++ * wherever no operand and no result uses the SPU's extended range: the exact value truncated,
++ * denormals read as zero, a result below Smin zero. An extended operand (exponent 255, NaN or
++ * infinity to the host) always leaves the host result with exponent 255, and an overflow stops at
++ * the host's largest single, so one compare on the result finds every lane to redo exactly.
++ * A zero result loses its sign, as on the SPU. */
++#include <immintrin.h>
++#define SPU__RZ_INLINE static inline __attribute__((always_inline))
++#define SPU__RZ_SLOW   static __attribute__((noinline, cold, unused))
++SPU__RZ_INLINE __m128i spu__rz_ld(u128 a) { return _mm_loadu_si128((const __m128i*)a._u32); }
++SPU__RZ_INLINE u128 spu__rz_st(__m128i v) { u128 r; _mm_storeu_si128((__m128i*)r._u32, v); return r; }
++SPU__RZ_INLINE __m128i spu__rz_neg(__m128i x, uint32_t n) { return n ? _mm_xor_si128(x, _mm_set1_epi32((int)n)) : x; }
++/* lanes at or above the host's largest finite single, or not a number */
++SPU__RZ_INLINE int spu__rz_big(__m128 r) {
++    return _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(
++        _mm_and_si128(_mm_castps_si128(r), _mm_set1_epi32(0x7FFFFFFF)), _mm_set1_epi32(0x7F7FFFFE))));
++}
++SPU__RZ_INLINE __m128i spu__rz_done(__m128 r) {             /* -0 to +0 */
++    return _mm_andnot_si128(_mm_cmpeq_epi32(_mm_castps_si128(r), _mm_set1_epi32((int)0x80000000u)), _mm_castps_si128(r));
++}
++SPU__RZ_SLOW u128 spu__rz_fa_fix(u128 r, int m, u128 a, u128 b, uint32_t negb) {
++    for (int i = 0; i < 4; i++) if (m >> i & 1) r._u32[i] = spu__fa_lane(a._u32[i], b._u32[i] ^ negb);
++    return r;
++}
++SPU__RZ_SLOW u128 spu__rz_fm_fix(u128 r, int m, u128 a, u128 b) {
++    for (int i = 0; i < 4; i++) if (m >> i & 1) r._u32[i] = spu__fm_lane(a._u32[i], b._u32[i]);
++    return r;
++}
++SPU__RZ_SLOW u128 spu__rz_fma_fix(u128 r, int m, u128 a, u128 b, u128 c, uint32_t negp, uint32_t negc) {
++    for (int i = 0; i < 4; i++) if (m >> i & 1) r._u32[i] = spu__fma_lane(a._u32[i], b._u32[i], c._u32[i], negp, negc);
++    return r;
++}
++SPU__RZ_INLINE u128 spu__rz_fa(u128 a, u128 b, uint32_t negb) {
++    const __m128 r = _mm_add_ps(_mm_castsi128_ps(spu__rz_ld(a)), _mm_castsi128_ps(spu__rz_neg(spu__rz_ld(b), negb)));
++    const int m = spu__rz_big(r);
++    const u128 v = spu__rz_st(spu__rz_done(r));
++    return __builtin_expect(!m, 1) ? v : spu__rz_fa_fix(v, m, a, b, negb);
++}
++SPU__RZ_INLINE u128 spu_fa(u128 a, u128 b) { return spu__rz_fa(a, b, 0); }
++SPU__RZ_INLINE u128 spu_fs(u128 a, u128 b) { return spu__rz_fa(a, b, 0x80000000u); }
++SPU__RZ_INLINE u128 spu_fm(u128 a, u128 b) {
++    const __m128 r = _mm_mul_ps(_mm_castsi128_ps(spu__rz_ld(a)), _mm_castsi128_ps(spu__rz_ld(b)));
++    const int m = spu__rz_big(r);
++    const u128 v = spu__rz_st(spu__rz_done(r));
++    return __builtin_expect(!m, 1) ? v : spu__rz_fm_fix(v, m, a, b);
++}
++SPU__RZ_INLINE u128 spu__rz_fma(u128 a, u128 b, u128 c, uint32_t negp, uint32_t negc) {
++    const __m128 r = _mm_fmadd_ps(_mm_castsi128_ps(spu__rz_neg(spu__rz_ld(a), negp)), _mm_castsi128_ps(spu__rz_ld(b)),
++                                  _mm_castsi128_ps(spu__rz_neg(spu__rz_ld(c), negc)));
++    const int m = spu__rz_big(r);
++    const u128 v = spu__rz_st(spu__rz_done(r));
++    return __builtin_expect(!m, 1) ? v : spu__rz_fma_fix(v, m, a, b, c, negp, negc);
++}
++SPU__RZ_INLINE u128 spu_fma(u128 a, u128 b, u128 c)  { return spu__rz_fma(a, b, c, 0, 0); }            /* a*b + c */
++SPU__RZ_INLINE u128 spu_fms(u128 a, u128 b, u128 c)  { return spu__rz_fma(a, b, c, 0, 0x80000000u); }  /* a*b - c */
++SPU__RZ_INLINE u128 spu_fnms(u128 a, u128 b, u128 c) { return spu__rz_fma(a, b, c, 0x80000000u, 0); }  /* c - a*b */
+ #elif defined(__AVX2__) && !defined(SPU_SCALAR_HELPERS)
+ /* The NEON fast path above, on x86 with AVX2: the four lanes widened to one f64x4 (exact),
+  * the operation, the 29 low significand bits cleared, narrowed (exact). Same lane rules: an
+@@ -2537,4 +2596,19 @@ static inline u128 spu_fsmh(u128 a) { return spu_fsmh_ref(a); }
+ static inline u128 spu_fsmb(u128 a) { return spu_fsmb_ref(a); }
+ #endif
+ 
++#if defined(SPU_FLOAT_RZ_X86) && defined(__AVX2__) && defined(__FMA__) && !defined(SPU_SCALAR_HELPERS)
++/* Double precision (and the conversions to and from it) rounds to nearest: put the host's default
++ * mode back around it. Out of line, so the compiler cannot move the arithmetic past the switch. */
++#define SPU__RZ_D1(n) static __attribute__((noinline, unused)) u128 spu__rzd_##n(u128 a) { \
++    const unsigned m = _mm_getcsr(); _mm_setcsr(0x1F80); const u128 r = n(a); _mm_setcsr(m); return r; }
++#define SPU__RZ_D2(n) static __attribute__((noinline, unused)) u128 spu__rzd_##n(u128 a, u128 b) { \
++    const unsigned m = _mm_getcsr(); _mm_setcsr(0x1F80); const u128 r = n(a, b); _mm_setcsr(m); return r; }
++SPU__RZ_D1(spu_fesd) SPU__RZ_D1(spu_frds) SPU__RZ_D2(spu_dfa) SPU__RZ_D2(spu_dfs) SPU__RZ_D2(spu_dfm)
++#define spu_fesd spu__rzd_spu_fesd
++#define spu_frds spu__rzd_spu_frds
++#define spu_dfa  spu__rzd_spu_dfa
++#define spu_dfs  spu__rzd_spu_dfs
++#define spu_dfm  spu__rzd_spu_dfm
++#endif
++
+ #endif /* SPU_HELPERS_H */
+diff --git a/runtime/spu/spu_workload.c b/runtime/spu/spu_workload.c
+index 977a918..a96553e 100644
+--- a/runtime/spu/spu_workload.c
++++ b/runtime/spu/spu_workload.c
+@@ -11,6 +11,13 @@
+ #if defined(__linux__) && !defined(_GNU_SOURCE)
+ #define _GNU_SOURCE 1
+ #endif
++/* MinGW (GCC and clang) ignores __declspec(thread) without a word: the
++ * variable would be shared by every thread. */
++#ifdef _MSC_VER
++#  define PS3_WIN_TLS __declspec(thread)
++#else
++#  define PS3_WIN_TLS __thread
++#endif
+ #include "spu_workload.h"
+ #if defined(__APPLE__)
+ #include <pthread/qos.h>
+@@ -979,7 +986,7 @@ void spu_taskset_start_pending(uint32_t taskset_ea)
+ /* spu_lifted_job.h: a run whose local store is thrown away afterwards skips
+  * the 256 KB copy back out. */
+ #ifdef _WIN32
+-__declspec(thread) int g_spu_job_ls_discard;
++PS3_WIN_TLS int g_spu_job_ls_discard;
+ #else
+ _Thread_local int g_spu_job_ls_discard;
+ #endif
+@@ -992,9 +999,9 @@ _Thread_local int g_spu_job_ls_discard;
+  * waits for PhysX, whose steps are ten and more tasks one after another). A
+  * thread per task (SPU_TASK_POOL=0) still callocs and frees a store. */
+ #ifdef _WIN32
+-static __declspec(thread) int t_spu_pool_thread;
+-static __declspec(thread) spu_context* t_spu_ctx;
+-static __declspec(thread) int t_spu_ls_clean;
++static PS3_WIN_TLS int t_spu_pool_thread;
++static PS3_WIN_TLS spu_context* t_spu_ctx;
++static PS3_WIN_TLS int t_spu_ls_clean;
+ #else
+ static _Thread_local int t_spu_pool_thread;
+ static _Thread_local spu_context* t_spu_ctx;
+@@ -1034,7 +1041,7 @@ static void spu_task_ls_put(uint8_t* ls)
+ 
+ /* PS3_FTRACE: this host thread's number in the timeline. */
+ #ifdef _WIN32
+-static __declspec(thread) uint32_t t_spu_ft_no;
++static PS3_WIN_TLS uint32_t t_spu_ft_no;
+ #else
+ static _Thread_local uint32_t t_spu_ft_no;
+ #endif
+@@ -1836,6 +1843,11 @@ static int spu_task_pool_submit(spu_async_job* j)
+     return !queued;
+ }
+ 
++/* A port may set this to run job binaries nobody lifted (for example through
++ * spu_interp_run_until) instead of dropping them. */
++spu_lifted_entry_fn g_spu_job_fallback = NULL;
++int                 g_spu_job_fallback_image = 0x7AFF;
++
+ int spu_workload_dispatch_job(const uint8_t* image, uint32_t image_size,
+                               uint32_t job_ea, uint32_t job_desc_size)
+ {
+@@ -1846,6 +1858,17 @@ int spu_workload_dispatch_job(const uint8_t* image, uint32_t image_size,
+     int image_id = 0;
+     for (unsigned i = 0; i < s_registry_count; i++)
+         if (s_registry[i].fp == fp) { fn = s_registry[i].fn; image_id = s_registry[i].image_id; break; }
++    if (!fn && g_spu_job_fallback) {
++        static uint64_t seen[32]; static unsigned n;
++        unsigned k = 0;
++        while (k < n && seen[k] != fp) k++;
++        if (k == n && n < 32) {
++            seen[n++] = fp;
++            fprintf(stderr, "[spurs-job] fp=0x%016llX size=%u is not lifted: runs through the port's fallback\n",
++                    (unsigned long long)fp, image_size);
++        }
++        fn = g_spu_job_fallback; image_id = g_spu_job_fallback_image;
++    }
+     if (!fn) {
+         /* Capped: an unlifted job a title dispatches every frame (Tornado
+          * Outbreak's Wwise audio jobs) wrote 2 GB of these in three minutes,
+@@ -1888,8 +1911,8 @@ int spu_workload_dispatch_job(const uint8_t* image, uint32_t image_size,
+      * the per-job pair is verbose-only. */
+     int verbose = ps3_log_verbose();
+     if (verbose) {
+-        fprintf(stderr, "[spurs-job] dispatch HIT fp=0x%016llX image=%d job=0x%08X\n",
+-                (unsigned long long)fp, image_id, job_ea);
++        { static int _lf = 0; if (PS3_LOG_FIRST(_lf, 200)) fprintf(stderr, "[spurs-job] dispatch HIT fp=0x%016llX image=%d job=0x%08X\n",
++                (unsigned long long)fp, image_id, job_ea); }
+         fflush(stderr);
+     }
+     /* SPURS_JOB_STATS=1: jobs per second and the mean wall time per job, every
+@@ -1932,7 +1955,7 @@ int spu_workload_dispatch_job(const uint8_t* image, uint32_t image_size,
+         }
+     }
+     if (verbose) {
+-        fprintf(stderr, "[spurs-job] job 0x%08X RETURNED rc=%d\n", job_ea, rc);
++        { static int _lf = 0; if (PS3_LOG_FIRST(_lf, 200)) fprintf(stderr, "[spurs-job] job 0x%08X RETURNED rc=%d\n", job_ea, rc); }
+         fflush(stderr);
+     }
+     return 1;
+diff --git a/runtime/spu/spurs_job.c b/runtime/spu/spurs_job.c
+index 464ac9e..a88f59f 100644
+--- a/runtime/spu/spurs_job.c
++++ b/runtime/spu/spurs_job.c
+@@ -170,6 +170,22 @@ void spurs_job_set_spu_num(uint32_t n) { g_spurs_job_spu_num = n; }
+  * that overhead alone held it at 4 fps. */
+ static SPURS_JOB_TLS spu_context* s_jctx;
+ 
++/* The per-thread context outlives its thread otherwise: a job chain walks on a
++ * thread of its own per Run, one or more per frame, and each left a context of
++ * 270 KB behind (Puppeteer: 0.4 MB/s at 1.5 fps). A thread that ran jobs calls
++ * this last; its context goes to the next one. */
++static spu_context* s_jctx_pool[16];
++void spu_job_thread_end(void)
++{
++    spu_context* c = s_jctx;
++    s_jctx = NULL;
++    for (unsigned i = 0; c && i < 16; i++) {
++        spu_context* expect = NULL;
++        if (__atomic_compare_exchange_n(&s_jctx_pool[i], &expect, c, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) c = NULL;
++    }
++    free(c);
++}
++
+ /* spu_context_init minus the local-store memset: every field before ls_store
+  * and every field after it. jm2 runs jobs in a dirty local store anyway; the
+  * caller zeroes what is past the binary to keep the state jobs saw here. */
+@@ -209,6 +225,18 @@ static uint64_t sj_now_ns(void)
+     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+ }
+ #endif
++/* LS address where jobs run by the port's interpreter fallback are loaded.
++ * Lifted jobs are bound to LS 0, where the kernel overlay below lands on top of
++ * their instruction words -- harmless for lifted code, fatal for interpreted
++ * code (0x1C0 became `stop 0`), and jobs also use the kernel's lock-line buffer
++ * at LS 0x80 with absolute loads. On hardware the job manager loads the (PIC)
++ * job above itself, so do the same for the fallback. */
++uint32_t g_spu_job_fallback_base = 0;
++extern int g_spu_job_fallback_image;
++/* Images [first, last] are jobs the port lifted at that same base instead of
++ * at LS 0 (jobs whose code reads the SPURS kernel area with absolute loads). */
++int g_spu_job_based_first = 0, g_spu_job_based_last = -1;
++
+ int spu_run_spurs_job(spu_lifted_entry_fn entry, int image_id,
+                       uint32_t job_ea, uint32_t job_desc_size)
+ {
+@@ -229,6 +257,15 @@ int spu_run_spurs_job(spu_lifted_entry_fn entry, int image_id,
+     uint32_t size_scr = (uint32_t)g16(job_ea + JH_SIZE_SCRATCH) << 4;
+     uint32_t n_cache  = g32(job_ea + JH_SIZE_CACHE_DMA_LIST) / 8u;
+ 
++    /* "jobbin2" binaries (jobType bit 2, magic "bin2" at +0x20) do not carry
++     * their bss in the file: the high word of eaBinary holds its size in
++     * quadwords (Puppeteer: 0x28BD -> 0x28BD0 bytes after a 0x37D0 file, equal
++     * to the crt's own end - start). Without room for it the crt's bss clear
++     * wiped the stack and the job returned to 0. */
++    uint32_t size_bss = 0;
++    if ((g32(job_ea + JH_JOB_TYPE) >> 24) & 4u)
++        size_bss = (g32(job_ea + JH_EA_BINARY) & 0xFFFFu) << 4;
++
+     if (n_cache > 4) n_cache = 4;                    /* jm2 caps at 4 */
+     if (!size_stk) size_stk = JOB_STACK_DEFAULT;
+     if (!size_bin || size_bin > SPU_LS_SIZE) {
+@@ -271,7 +308,9 @@ int spu_run_spurs_job(spu_lifted_entry_fn entry, int image_id,
+ 
+     spu_context* ctx = s_jctx;
+     if (!ctx) {
+-        ctx = (spu_context*)calloc(1, sizeof(*ctx));
++        for (unsigned i = 0; !ctx && i < 16; i++)
++            ctx = __atomic_exchange_n(&s_jctx_pool[i], (spu_context*)NULL, __ATOMIC_ACQ_REL);
++        if (!ctx) ctx = (spu_context*)calloc(1, sizeof(*ctx));
+         if (!ctx) return -1;
+         s_jctx = ctx;
+     }
+@@ -280,10 +319,14 @@ int spu_run_spurs_job(spu_lifted_entry_fn entry, int image_id,
+     uint8_t* ls = ctx->ls;
+ 
+     /* ---- binary at LS 0 (PIC, so delta 0 keeps the lifted addresses) ---- */
+-    memcpy(ls, vm_base + ea_bin, size_bin);
++    const uint32_t base = (image_id == g_spu_job_fallback_image ||
++                           (image_id >= g_spu_job_based_first && image_id <= g_spu_job_based_last)) ? (g_spu_job_fallback_base & 0x3FC00u) : 0;
++    if (base + size_bin > SPU_LS_SIZE) return -1;
++    if (base) memset(ls, 0, base);
++    memcpy(ls + base, vm_base + ea_bin, size_bin);
+ 
+     /* ---- regions, following _cellSpursCheckJob's own arithmetic --------- */
+-    uint32_t p         = ALIGN1024(size_bin);
++    uint32_t p         = base + ALIGN1024(size_bin + size_bss);
+     /* Same rule as the scratch pointer: these are REGION BASES and stay valid
+      * when the region is empty. NULL invites the job to dereference 0 -- and
+      * since the job binary loads at LS 0, reading through a null base returns
+@@ -309,7 +352,7 @@ int spu_run_spurs_job(spu_lifted_entry_fn entry, int image_id,
+      * their alignment padding zeroed as they land. Everything else keeps the
+      * previous job's bytes, as a real local store does under jm2. Zeroing the
+      * full 256 KB was ~7 us of a 32 us job. */
+-    if (p > size_bin) memset(ls + size_bin, 0, (p > SPU_LS_SIZE ? SPU_LS_SIZE : p) - size_bin);
++    if (p > base + size_bin) memset(ls + base + size_bin, 0, (p > SPU_LS_SIZE ? SPU_LS_SIZE : p) - (base + size_bin));
+     memset(ls + SPU_LS_SIZE - 0x440, 0, 0x440);
+ 
+     /* ---- cache-hinted read-only inputs ---------------------------------- */
+@@ -368,8 +411,8 @@ int spu_run_spurs_job(spu_lifted_entry_fn entry, int image_id,
+     /* Ver14 (SDK 3.3+; CRI Atom's mixer/decoder jobs) has the same check: with
+      * the field 0 it STOPDs (0x28000000) right after the crt's init call, so
+      * every job returned without one DMA and the title played silence. */
+-    uint32_t jm_iface = (memcmp(ls + 0x30, "JOBCRT Ver13", 12) == 0 ||
+-                         memcmp(ls + 0x30, "JOBCRT Ver14", 12) == 0) ? ctx_ls + 0x30 : 0;
++    uint32_t jm_iface = (memcmp(ls + base + 0x30, "JOBCRT Ver13", 12) == 0 ||
++                         memcmp(ls + base + 0x30, "JOBCRT Ver14", 12) == 0) ? ctx_ls + 0x30 : 0;
+     /* The same crt also reads the SPURS kernel context with ABSOLUTE loads
+      * (lqa): spuNum at 0x1C8 (cellSpursGetCurrentSpuId), the trace buffer at
+      * 0x210, a trace-enable byte at 0x175. On hardware the kernel owns
+diff --git a/runtime/syscalls/sys_event.c b/runtime/syscalls/sys_event.c
+index b9d47c0..0bebec9 100644
+--- a/runtime/syscalls/sys_event.c
++++ b/runtime/syscalls/sys_event.c
+@@ -2,6 +2,13 @@
+  * ps3recomp - Event queue and event flag syscalls (implementation)
+  */
+ 
++/* MinGW (GCC and clang) ignores __declspec(thread) without a word: the
++ * variable would be shared by every thread. */
++#ifdef _MSC_VER
++#  define PS3_WIN_TLS __declspec(thread)
++#else
++#  define PS3_WIN_TLS __thread
++#endif
+ #include "sys_event.h"
+ #include "sys_ppu_thread.h"         /* ppu_thread_note_block */
+ #include "../ps3_log.h"
+@@ -477,8 +484,8 @@ static int evq_who_on(void)
+ }
+ static const char* evq_who_name(void)
+ {
+-    static __declspec(thread) char name[40];
+-    static __declspec(thread) int got;
++    static PS3_WIN_TLS char name[40];
++    static PS3_WIN_TLS int got;
+     if (!got) {
+         got = 1;
+         PWSTR w = NULL;
+diff --git a/runtime/syscalls/sys_ppu_thread.c b/runtime/syscalls/sys_ppu_thread.c
+index 43f4421..15906ab 100644
+--- a/runtime/syscalls/sys_ppu_thread.c
++++ b/runtime/syscalls/sys_ppu_thread.c
+@@ -213,6 +213,50 @@ static void wait_first_block(const ppu_thread_info* t, uint64_t tid)
+             (unsigned long long)tid, t->name, t->priority, PRIO_START_TIMEOUT_MS);
+ }
+ 
++/* PS3_SERIAL_THREADS=<prefix>[,<prefix>...]: guest threads whose name starts
++ * with one of them run one at a time, in creation order (each waits for the
++ * one before it to end, at most SERIAL_WAIT_MS so that a dependency the other
++ * way round cannot hang the title). On lv2 threads of one priority are queued
++ * FIFO on two hardware threads, so a batch of loaders finishes nearly in
++ * creation order; host threads start in any order. Puppeteer's "GuiSetup"
++ * batch relies on it: the first one loads a texture under its own directory
++ * that the rest find by name, and a dialog thread that got there first looked
++ * for the file in ITS directory and waited for the disc forever. */
++#define SERIAL_WAIT_MS 5000
++static uint32_t s_serial_issued, s_serial_done;
++
++static uint32_t serial_ticket(const char* name)   /* under the table lock */
++{
++    const char* list = getenv("PS3_SERIAL_THREADS");
++    while (list && *list) {
++        const char* end = strchr(list, ',');
++        const size_t n = end ? (size_t)(end - list) : strlen(list);
++        if (n && strncmp(name, list, n) == 0) return ++s_serial_issued;
++        list = end ? end + 1 : NULL;
++    }
++    return 0;
++}
++
++static void serial_wait(uint32_t ticket)
++{
++    if (!ticket) return;
++    const ULONGLONG start = GetTickCount64();
++    while ((int32_t)(__atomic_load_n(&s_serial_done, __ATOMIC_ACQUIRE) - (ticket - 1)) < 0) {
++        if (GetTickCount64() - start >= SERIAL_WAIT_MS) {
++            fprintf(stderr, "[SYS] PS3_SERIAL_THREADS: ticket %u goes on after %d ms\n", ticket, SERIAL_WAIT_MS);
++            return;
++        }
++        Sleep(1);
++    }
++}
++
++static void serial_leave(uint32_t ticket)
++{
++    uint32_t d = __atomic_load_n(&s_serial_done, __ATOMIC_RELAXED);
++    while (ticket && (int32_t)(ticket - d) > 0 &&
++           !__atomic_compare_exchange_n(&s_serial_done, &d, ticket, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {}
++}
++
+ /* ---------------------------------------------------------------------------
+  * Host thread entry point
+  * -----------------------------------------------------------------------*/
+@@ -290,10 +334,13 @@ static void* ppu_host_thread_proc(void* param)
+       } }
+ #endif
+ 
+-    fprintf(stderr, "[THREAD %llu] host thread started, entry=0x%08llX hosttid=%lu\n",
++    { static int _lf = 0; if (PS3_LOG_FIRST(_lf, 300)) fprintf(stderr, "[THREAD %llu] host thread started, entry=0x%08llX hosttid=%lu\n",
+             (unsigned long long)info->ctx.thread_id,
+-            (unsigned long long)info->entry_addr, (unsigned long)GetCurrentThreadId());
++            (unsigned long long)info->entry_addr, (unsigned long)GetCurrentThreadId()); }
+ 
++    /* Read now: a finished thread's slot can be someone else's. */
++    const uint32_t serial = info->serial;
++    serial_wait(serial);
+     /* Invoke the recompiled entry point */
+     if (g_ppu_thread_entry_trampoline) {
+         s_exit_armed = 1;
+@@ -303,9 +350,9 @@ static void* ppu_host_thread_proc(void* param)
+             fprintf(stderr, "[THREAD %llu] unwound out of sys_ppu_thread_exit\n",
+                     (unsigned long long)info->ctx.thread_id);
+         s_exit_armed = 0;
+-        fprintf(stderr, "[THREAD %llu] entry RETURNED (r3=0x%llX) -- thread finished\n",
++        { static int _lf = 0; if (PS3_LOG_FIRST(_lf, 300)) fprintf(stderr, "[THREAD %llu] entry RETURNED (r3=0x%llX) -- thread finished\n",
+                 (unsigned long long)info->ctx.thread_id,
+-                (unsigned long long)info->ctx.gpr[3]);
++                (unsigned long long)info->ctx.gpr[3]); }
+ 
+         /* An established interrupt handler does not finish when its body
+          * returns. lv2 re-enters such a thread at its ENTRY on the next
+@@ -331,6 +378,7 @@ static void* ppu_host_thread_proc(void* param)
+                 (unsigned long long)info->ctx.thread_id);
+     }
+ 
++    serial_leave(serial);
+     ps3_tprof_thread_exit();
+     /* Mark as finished -- where that is still this code's to do. A thread
+      * that ended in sys_ppu_thread_exit was stamped FINISHED there, with the
+@@ -698,9 +746,9 @@ int64_t sys_ppu_thread_create(ppu_context* ctx)
+         *out = be_id;
+     }
+ 
+-    fprintf(stderr, "[SYS] sys_ppu_thread_create tid=%llu name=\"%s\" entry=0x%08llX arg=0x%llX stack=0x%X prio=%d flags=0x%llX\n",
++    { static int _lf = 0; if (PS3_LOG_FIRST(_lf, 300)) fprintf(stderr, "[SYS] sys_ppu_thread_create tid=%llu name=\"%s\" entry=0x%08llX arg=0x%llX stack=0x%X prio=%d flags=0x%llX\n",
+             (unsigned long long)thread_id, t->name, (unsigned long long)entry, (unsigned long long)arg,
+-            stack_size, priority, (unsigned long long)flags);
++            stack_size, priority, (unsigned long long)flags); }
+     /* YDKJ: dump the worker arg-object: func_000750A8 (thread body) does
+      * this=[arg+0x8], vtable=[arg+0xC], method=[vtable+0]. If this(+0x8) is null
+      * the worker dispatches its job on a null object -> construction never runs. */
+@@ -725,6 +773,8 @@ int64_t sys_ppu_thread_create(ppu_context* ctx)
+         return CELL_OK;
+     }
+ 
++    t->serial = serial_ticket(t->name);
++
+     /* Create the host thread. Give it a large RESERVED stack: each recompiled
+      * guest call is a real host call, so deep guest call chains nest deeply on
+      * the host stack and overflow the 1 MB default. Reserve 256 MB (committed
+diff --git a/runtime/syscalls/sys_ppu_thread.h b/runtime/syscalls/sys_ppu_thread.h
+index 90e167a..ad4004e 100644
+--- a/runtime/syscalls/sys_ppu_thread.h
++++ b/runtime/syscalls/sys_ppu_thread.h
+@@ -56,6 +56,7 @@ typedef struct ppu_thread_info {
+     void*        prof_ra;      /* ...as the host return address, named when read */
+     int          proc_out;     /* the host thread is past its last use of this slot
+                                 * (set by the thread procedure, under the table lock) */
++    uint32_t     serial;       /* PS3_SERIAL_THREADS ticket, 0 = not serialised */
+     int          blocked;      /* reached a blocking call (ppu_thread_note_block); atomic access only */
+ 
+ #ifdef _WIN32
+diff --git a/runtime/syscalls/sys_timer.c b/runtime/syscalls/sys_timer.c
+index dc7a8fe..bec5787 100644
+--- a/runtime/syscalls/sys_timer.c
++++ b/runtime/syscalls/sys_timer.c
+@@ -5,6 +5,13 @@
+ #ifndef _DEFAULT_SOURCE
+ #define _DEFAULT_SOURCE /* tm_gmtoff on glibc */
+ #endif
++/* MinGW (GCC and clang) ignores __declspec(thread) without a word: the
++ * variable would be shared by every thread. */
++#ifdef _MSC_VER
++#  define PS3_WIN_TLS __declspec(thread)
++#else
++#  define PS3_WIN_TLS __thread
++#endif
+ #include "sys_timer.h"
+ #include "sys_ppu_thread.h"   /* ppu_thread_note_block */
+ #include <time.h>
+@@ -372,7 +379,7 @@ int64_t sys_timer_usleep(ppu_context* ctx)
+     { static long s_spin = -2;
+       if (s_spin == -2) { const char* e = getenv("PS3_USLEEP_SPIN_US"); s_spin = e ? atol(e) : -1; }
+       if (s_spin >= 0 && usec > 0 && usec < 1000) {
+-        static __declspec(thread) HANDLE ht = NULL;
++        static PS3_WIN_TLS HANDLE ht = NULL;
+ #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+ #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+ #endif
+@@ -400,7 +407,7 @@ int64_t sys_timer_usleep(ppu_context* ctx)
+      * flag is unknown the plain timer is the fallback. Creating and closing
+      * a kernel object per call was also measurable at this title's rate. */
+     if (usec >= 1000) {
+-        static __declspec(thread) HANDLE timer = NULL;
++        static PS3_WIN_TLS HANDLE timer = NULL;
+         if (!timer) {
+ #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+ #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+@@ -443,7 +450,7 @@ int64_t sys_timer_usleep(ppu_context* ctx)
+         LARGE_INTEGER q0, qn;
+         QueryPerformanceCounter(&q0);
+         const int64_t deadline = q0.QuadPart + (int64_t)((usec * (uint64_t)s_qpc_freq.QuadPart) / 1000000ULL);
+-        static __declspec(thread) HANDLE hr = NULL;
++        static PS3_WIN_TLS HANDLE hr = NULL;
+         if (!hr) hr = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+         if (hr) {
+             LARGE_INTEGER due;
+@@ -476,7 +483,7 @@ int64_t sys_timer_usleep(ppu_context* ctx)
+ #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+ #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+ #endif
+-            static __declspec(thread) HANDLE t_timer;
++            static PS3_WIN_TLS HANDLE t_timer;
+             if (!t_timer)
+                 t_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                                  TIMER_ALL_ACCESS);
