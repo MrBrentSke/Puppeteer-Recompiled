@@ -51,6 +51,7 @@ void func_0037FC08(ppu_context*);         /* script-omgeving kiezen (script, num
 void func_00466E50(ppu_context*);         /* luaL_loadbuffer(L, tekst, lengte, naam) */
 void func_00465C44(ppu_context*);         /* lua_pcall(L, nargs, nresults, errfunc) */
 void func_00464EA4(ppu_context*);         /* lua_gettop */
+void func_0059E7C8(ppu_context*); void func_0059E83C(ppu_context*); void func_002840F4(ppu_context*);   /* menuregel: beweging spelen, volgende beweging, menugeluid */
 void func_00464EBC(ppu_context*);         /* lua_settop */
 
 namespace {
@@ -204,21 +205,35 @@ enum { SELECT = 1, L3 = 2, R3 = 4, START = 8, OP = 0x10, RE = 0x20, NEER = 0x40,
 std::atomic<uint32_t> g_knop{ 0 }; std::atomic<uint32_t> g_nieuw{ 0 }; std::atomic<int> g_stick[4];
 std::atomic<bool> g_pzkies{ false }; uint32_t g_vorigpad; std::atomic<uint32_t> g_slik{ 0 };
 
-struct Pauze { bool open; int n, plaats, cursor; };
+struct Pauze { bool open; int n, plaats, cursor; uint32_t q; uint32_t rij[16]; uint8_t nr[16]; };   /* rij/nr: de zichtbare regels */
+std::atomic<int> g_pzdoel{ -1 };                 /* zichtbare regel die gekozen wordt als Debug Mode losgelaten wordt */
 Pauze pauze()
 {
-    Pauze z{ false, 0, 0, 0 }; const uint32_t p = g_pauze;
+    Pauze z{}; const uint32_t p = g_pauze;
     if (!ptr_ok(p) || rd32(p) != 0x62CD38) return z;
     const uint32_t soort = rd32(p + 0x64); if (soort > 4) return z;
     const uint32_t m = rd32(p + 0x50 + 4 * soort); if (!ptr_ok(m)) return z; const uint32_t q = rd32(m + 4); if (!ptr_ok(q)) return z;
     const uint32_t a = rd32(q + 0x24), b = rd32(q + 0x28); if (!ptr_ok(a) || b <= a || b - a > 64) return z;
     z.cursor = (int)rd32(q + 0x34); z.open = rd32(q + 0x38) == 0xFFFFFFFFu;
     for (uint32_t i = 0; i < (b - a) / 4; i++) {
-        const uint32_t e = rd32(a + 4 * i); if (!ptr_ok(e)) return Pauze{ false, 0, 0, 0 }; const uint32_t f = rd32(e + 4); if (!ptr_ok(f)) return Pauze{ false, 0, 0, 0 };
-        if (vm_base[f + 0xB0]) { if ((int)i == z.cursor) z.plaats = z.n; z.n++; }
+        const uint32_t e = rd32(a + 4 * i); if (!ptr_ok(e)) return Pauze{}; const uint32_t f = rd32(e + 4); if (!ptr_ok(f)) return Pauze{};
+        if (vm_base[f + 0xB0]) { if ((int)i == z.cursor) z.plaats = z.n; z.rij[z.n] = e; z.nr[z.n] = (uint8_t)i; z.n++; }
     }
-    if (!z.n) z.open = false;
+    z.q = q; if (!z.n) z.open = false;
     return z;
+}
+/* Debug Mode gekozen: het spel laat zijn eigen regel los met zijn eigen beweging (7, dan 1), zodat er maar
+ * een knop gekozen is. Weg van Debug Mode: het spel kiest de regel waar je heen gaat (5, dan 6). */
+void pauze_kies(ppu_context* c)
+{
+    static bool los; const Pauze z = pauze(); if (!z.open) { los = false; return; }
+    const bool wil = g_pzkies || (los && g_open); if (wil == los || rd32(z.q + 0x1C0) != 2 || rd32(z.q + 0x40)) return;
+    int naar = z.plaats; if (!wil) { const int d = g_pzdoel.exchange(-1); if (d >= 0 && d < z.n) naar = d; }
+    const uint32_t e = z.rij[naar]; if (rd32(e) != 0x62B350) return;
+    if (!wil) wr32(z.q + 0x34, z.nr[naar]);
+    if (vm_base[z.q + 0x78]) roep(c, func_002840F4, { z.q + 0x78, 0 });
+    roep(c, func_0059E7C8, { e, wil ? 7u : 5u }); roep(c, func_0059E83C, { e, wil ? 1u : 6u });
+    los = wil;
 }
 /* Waar de regels van het pauzemenu staan: hoogte van de eerste en afstand, in 1280x720. */
 void pauzeplek(int n, float& y0, float& stap) { y0 = n >= 5 ? 294.0f : n == 4 ? 285.0f : 292.0f; stap = n >= 5 ? 59.0f : n == 4 ? 66.0f : 78.0f; }
@@ -263,8 +278,7 @@ void pad_filter(u32 poort, s32*, u16* b)
         const bool op = (neu & OP) || nso, neer = (neu & NEER) || nsn;
         if (kies) {
             if (neu & (KRUIS | START)) { open_menu(true); g_pzkies = false; g_slik = g_slik | k; }
-            if (op) { g_pzkies = false; if (z.plaats == z.n - 1) eet = OP; }
-            else if (neer) { g_pzkies = false; if (z.plaats == 0) eet = NEER; }
+            if (op) { g_pzdoel = z.n - 1; g_pzkies = false; eet = OP; } else if (neer) { g_pzdoel = 0; g_pzkies = false; eet = NEER; }
             eet |= neu & (KRUIS | START);
         } else if (neer && z.plaats == z.n - 1) { g_pzkies = true; eet = NEER; }
         else if (op && z.plaats == 0) { g_pzkies = true; eet = OP; }
@@ -611,8 +625,7 @@ void toon_pauzeknop()
     static float z; const Pauze p = pauze(); z = p.open ? std::min(1.0f, z + 0.06f) : 0.0f; if (!p.open || z < 0.35f) return;
     const bool k = g_pzkies; const float a = (z - 0.35f) / 0.65f; float y0, stap; pauzeplek(p.n, y0, stap);
     const float y = y0 + stap * p.n;
-    if (k) vermenig(430, y0 + stap * p.plaats - 36, 420, 72, kl(0xB4161F, 0.9f * a));
-    if (k) tekst(F_TITEL, 640, y - 37, "Debug Mode", kl(0xFFFFFF, a), MIDDEN, 1.12f); else tekst(F_TITEL, 640, y - 31, "Debug Mode", kl(0xB4161F, 0.85f * a), MIDDEN, 0.96f);
+    if (k) tekst(F_TITEL, 640, y - 37, "Debug Mode", kl(0xFFFFFF, a), MIDDEN, 1.12f); else tekst(F_TITEL, 640, y - 31, "Debug Mode", kl(0xC93A48, 0.85f * a), MIDDEN, 0.96f);
 }
 void nu_tonen(const rsx_draw_backend* be, u32 surf, u32 w, u32 h, u32 fmt)
 {
@@ -806,7 +819,7 @@ void func_00097B30(ppu_context* c)
     const int keer = g_stil ? 1 : (int)g_snel; const ppu_context begin = *c;
     for (int i = 0; i < keer; i++) {
         if (i) *c = begin;
-        g_tik++; func_00097B30_lifted(c);
+        g_tik++; func_00097B30_lifted(c); pauze_kies(c);
         const uint32_t s = g_speler; if (g_onsterf && ptr_ok(s) && rdf(s + 0xBC0) < 1.0f) wrf(s + 0xBC0, 1.0f);
     }
     if (g_tik - g_scripttik > 3 && !pauze().open) { g_script = 0; g_laag = 0; }     /* geen level meer */

@@ -1,3 +1,4 @@
+#include <chrono>
 /* Theaterlicht. Het spel tekent eerst vier lagen (kleur, richting, glans, diepte) en telt daar lamp voor lamp het licht bij op.
  * Hier komen, vlak voor de HUD, stappen bij die op dezelfde lagen werken. Van elke lamp met een projectieplaatje lezen we
  * de matrix, plek, kleur en schaduwkaart uit de vaste getallen van zijn eigen programma. */
@@ -42,7 +43,8 @@ Vorm ontleed(const char* bron)
     v.goed = v.m[0] >= 0 && v.m[1] >= 0 && v.m[3] >= 0;
     return v;
 }
-struct Doel { uint32_t w = 0, h = 0, W = 0, H = 0, fmt = 0, half[4] = {}, gloed[6] = {}, op[6] = {}, uit = 0; float schaal = 1; } D;
+struct Doel { uint32_t w = 0, h = 0, W = 0, H = 0, fmt = 0, half[4] = {}, gloed[6] = {}, op[6] = {}, uit = 0; float schaal = 1; int deler = 0; } D;
+int g_deler = [] { const char* e = getenv("LICHT_DEEL"); const int d = e ? atoi(e) : 2; return d < 2 || d > 4 ? 2 : d; }();                      /* het licht wordt op 1/2, 1/3 of 1/4 van het beeld berekend */
 enum { P_AO, P_VEEG, P_BUNDEL, P_KLEIN, P_GROOT, P_SAMEN, P_SPIEGEL, P_AANTAL };
 const char* const BRON[P_AANTAL] = { S_AO, S_VEEG, S_BUNDEL, S_KLEIN, S_GROOT, S_SAMEN, S_SPIEGEL };
 const char* const NAAM[P_AANTAL] = { "ao", "veeg", "bundel", "klein", "groot", "samen", "spiegel" };
@@ -65,12 +67,12 @@ bool klaar(const rsx_draw_backend* B, uint32_t w, uint32_t h, uint32_t fmt)
         for (int i = 0; i < P_AANTAL; i++) { const std::string s = kop + bron(NAAM[i], BRON[i]); const uint32_t p = beeld::maak_pijp(B, s.c_str(), i == P_SAMEN ? fmt : RSX_BE_FMT_R16G16B16A16F); fprintf(stderr, "[licht] %s -> %u\n", NAAM[i], p); if (p) g_p[i] = p; }
         for (uint32_t p : g_p) if (!p) { g_kapot = true; return false; }
     }
-    if (D.uit && D.w == w && D.h == h && D.fmt == fmt && D.schaal == sc) return true;
+    if (D.uit && D.w == w && D.h == h && D.fmt == fmt && D.schaal == sc && D.deler == g_deler) return true;
     auto weg = [&](uint32_t& x) { if (x) B->color_target_release(B->user, x); x = 0; };
     for (auto& x : D.half) weg(x); for (auto& x : D.gloed) weg(x); for (auto& x : D.op) weg(x); weg(D.uit);
     auto maak = [&](uint32_t a, uint32_t b, uint32_t f, bool vast) { g_rsx_target_fixed = vast; const uint32_t x = B->color_target_create(B->user, (rsx_be_format)f, a, b, nullptr, 0); g_rsx_target_fixed = 0; return x; };
     if (B->target_class) B->target_class(B->user, 0);
-    D.W = (uint32_t)(w * sc) / 2; D.H = (uint32_t)(h * sc) / 2;
+    D.W = (uint32_t)(w * sc) / g_deler; D.H = (uint32_t)(h * sc) / g_deler; D.deler = g_deler;
     for (auto& x : D.half) x = maak(D.W, D.H, RSX_BE_FMT_R16G16B16A16F, true);
     for (int i = 0; i < 6; i++) { D.gloed[i] = maak(std::max(1u, D.W >> i), std::max(1u, D.H >> i), RSX_BE_FMT_R16G16B16A16F, true); D.op[i] = maak(std::max(1u, D.W >> i), std::max(1u, D.H >> i), RSX_BE_FMT_R16G16B16A16F, true); }
     D.uit = maak(w, h, fmt, false); D.w = w; D.h = h; D.fmt = fmt; D.schaal = sc;
@@ -103,9 +105,25 @@ void teken(const rsx_dbg_draw* d)
     l.plaat = d->textures[4]; l.schaduw = (d->tex_mask >> 6 & 1) && strstr(d->ps_src, "rsx_shadow6") && v.m[2] >= 0 ? d->textures[6] : 0;
     g_lamp.push_back(l);
 }
+/* Haalt de pc de 30 spelbeelden per seconde niet met dit licht, dan rekent het licht grover (1/3, dan 1/4 van het
+ * beeld). Levert dat niets op, dan lag het niet aan het licht en gaat het terug. */
+void rem()
+{
+    static auto vorig = std::chrono::steady_clock::now(); static double som, voor; static int n, wacht = 60, stond; static bool klaar_mee;
+    const auto nu = std::chrono::steady_clock::now(); const double ms = std::chrono::duration<double, std::milli>(nu - vorig).count(); vorig = nu;
+    static const double hoogst = [] { const char* e = getenv("LICHT_TRAAG"); return e ? atof(e) : 150.0; }();
+    if (stond != stand) { if (stond) g_deler = 2; stond = stand; voor = som = 0; n = 0; wacht = 60; klaar_mee = false; }
+    if (klaar_mee || ms > hoogst) return; if (wacht > 0) { wacht--; return; }
+    som += ms; if (++n < 120) return; const double gem = som / n; som = 0; n = 0;
+    if (voor > 0 && gem > voor * 0.95) { g_deler--; klaar_mee = true; fprintf(stderr, "[licht] rem: %.1f -> %.1f ms, helpt niet; terug naar 1/%d\n", voor, gem, g_deler); return; }
+    voor = 0; if (gem < 36.0) return;
+    if (g_deler >= 4) { klaar_mee = true; fprintf(stderr, "[licht] rem: %.1f ms per spelbeeld op 1/4\n", gem); return; }
+    voor = gem; g_deler++; wacht = 45; fprintf(stderr, "[licht] rem: %.1f ms per spelbeeld, licht naar 1/%d\n", gem, g_deler);
+}
 uint32_t doe(const rsx_draw_backend* B, uint32_t surf, uint32_t w, uint32_t h, uint32_t fmt)
 {
-    if (!stand || !level || g_kapot || !g_tex[0] || w < 1280 || !klaar(B, w, h, fmt)) return surf;
+    if (!stand || !level || g_kapot || !g_tex[0] || w < 1280) return surf;
+    rem(); if (!klaar(B, w, h, fmt)) return surf;
     static float t; t += 1.0f / 30; static float extra[4] = { 1, 1, 1, 1 };
 #ifndef _WIN32
     if (FILE* f = fopen("/tmp/licht/sterkte", "r")) { if (fscanf(f, "%f %f %f %f", extra, extra + 1, extra + 2, extra + 3)) {} fclose(f); }

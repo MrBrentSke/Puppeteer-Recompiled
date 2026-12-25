@@ -169,6 +169,13 @@ NextRouteDisp, KutaroCollDisp, SetupList/StageList_Debug.txt, "eval script/scrap
 - Filmrecorder voor de trailer (alleen Linux): `/tmp/film` en `hulpscripts/film.py`.
 - Bij de tijgerbaas (a13_HT2_Lb) blijft het rechterdoek dicht als je de scenes ervoor overslaat met go_to_next_layer: het levelscript sluit en opent dat doek zelf (Request_close_curtain).
 
+## Achttiende versie (testversie 16)
+- Vastlopen "texture ... failed: 0x8007000E": eng_fallback_depth hield 8 dieptebuffers bij; het theaterlicht en de tussenbeelden vragen er 13.
+  De rest werd elk beeld opnieuw gemaakt en nooit vrijgegeven (4 GB vol in ca. 15 s). Nu 64, en de oudste gaat weg.
+- Debug Mode in het pauzemenu: het spel laat zijn eigen regel los (pauze_kies: 0x59E7C8 / 0x59E83C met beweging 7 en 1, terug met 5 en 6),
+  in plaats van hem donker te verven. 0x5BBA24 loopt alleen bij het openen; de haak zit na 0x97B30.
+- Theaterlicht: rem() rekent op 1/3 of 1/4 als een spelbeeld gemiddeld boven 36 ms komt, en gaat terug als dat niets oplevert. LICHT_DEEL=2..4.
+
 ## Zeventiende versie (testversie 15, 25 december 2026)
 - Theaterlicht (`puppeteer/licht.cpp`, shaders in `puppeteer/licht/*.hlsl`, `bak.py` maakt er `licht_shaders.inc` van). Loopt in `naar_spu` vlak voor de randverzachting en voor de HUD. Lagen: t0 diepte (GB = 16 bit lineair, 0,1..100), t1 richting (kijkruimte), t2 glans, t3 kleur.
 - Lampen: `ontleed` haalt matrix, kleur, bereik en sterkte uit de tekst van het lampprogramma (daarom staat `g_rsx_dbg_keep_src` altijd aan); de plek volgt uit de matrix. Vullicht (dichter dan 4, verder dan 60, of te breed zonder schaduw) krijgt geen bundel.
