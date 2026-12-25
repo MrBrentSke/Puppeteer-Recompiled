@@ -15,6 +15,7 @@ It uses static recompilation with [ps3recomp-ce](https://github.com/dysasm/ps3re
 - Theatre lighting: light beams from the game's own lamps, soft shadows, bounce light and glow
 - Keyboard, mouse and controller, all remappable
 - Faster loading
+- A launcher that finds and checks your own copy of the game, unpacks a decrypted ISO and changes the settings (English and Dutch)
 - Debug Mode in the pause menu: free camera, cheats, model viewer, texture viewer (English and Dutch)
 
 ## Known problems
@@ -28,6 +29,7 @@ It uses static recompilation with [ps3recomp-ce](https://github.com/dysasm/ps3re
 | Folder | Contents |
 |---|---|
 | `puppeteer/` | Everything written for this game: display, lighting, input, Debug Mode |
+| `launcher/` | The Windows launcher; `launcher/bouw.sh` builds it with mingw-w64 |
 | `patches/` | Changes to ps3recomp-ce |
 | `spu/` | Registration table for the recompiled SPU programs (not the programs themselves) |
 | `windows/` | Files for building and running on Windows |
@@ -43,6 +45,8 @@ There is no one-click build yet; this is for people who know their way around re
 3. Recompile the PPU code with ps3recomp-ce. `tools/relift.sh` shows the options and hook addresses.
 4. Recompile the SPU programs. `tools/zetkern.py` and `tools/zetom.py` show how the extra ones were done.
 5. Build with CMake. `windows/confwin.sh` shows the settings for a Windows build made on Linux.
+
+6. Put `Puppeteer.exe` and the launcher in one folder and start the launcher. It does not build the game for you yet.
 
 The output of steps 3 and 4 is derived from the game. **Never commit it.** The `.gitignore` blocks the usual names.
 

@@ -1,0 +1,396 @@
+/* Puppeteer Launcher -- zoekt en controleert je eigen spel, regelt de instellingen en start Puppeteer.exe.
+ * Hier zit niets van het spel in: geen code, geen beelden, geen sleutels. */
+#define UNICODE
+#define _UNICODE
+#define NOMINMAX
+#include <windows.h>
+#include <windowsx.h>
+#include <shobjidl.h>
+#include <shellapi.h>
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <string>
+#include <vector>
+using std::min; using std::max;
+#include <gdiplus.h>
+#include "iso.h"
+#include "sha256.h"
+#include "fonts.inc"
+namespace G = Gdiplus;
+typedef std::wstring W;
+
+/* ---- taal ---- */
+static bool g_nl = true;
+static const wchar_t* T(const wchar_t* nl, const wchar_t* en) { return g_nl ? nl : en; }
+
+/* ---- bestanden ---- */
+static W g_map;                                            /* de map van de launcher */
+static bool is_er(const W& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
+static bool lees_alles(const W& p, std::string& uit)
+{
+    HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0); if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER n; GetFileSizeEx(h, &n); if (n.QuadPart > 64 << 20) { CloseHandle(h); return false; }
+    uit.resize((size_t)n.QuadPart); DWORD k = 0; const BOOL ok = ReadFile(h, &uit[0], (DWORD)uit.size(), &k, 0); CloseHandle(h); return ok && k == uit.size();
+}
+/* Eerst naast het echte bestand schrijven en dan omwisselen: een halve schrijfbeurt mag niets stukmaken. */
+static bool schrijf_alles(const W& p, const std::string& s)
+{
+    const W t = p + L".nieuw"; HANDLE h = CreateFileW(t.c_str(), GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0); if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD k = 0; const BOOL ok = WriteFile(h, s.data(), (DWORD)s.size(), &k, 0); CloseHandle(h);
+    if (!ok || k != s.size() || !MoveFileExW(t.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING)) { DeleteFileW(t.c_str()); return false; }
+    return true;
+}
+
+/* ---- Puppeteer.ini: alleen de regel zelf verandert, de rest blijft staan ---- */
+static std::string kaal(std::string s) { while (!s.empty() && strchr(" \t\r\n", s.back())) s.pop_back(); size_t i = 0; while (i < s.size() && strchr(" \t", s[i])) i++; return s.substr(i); }
+static std::string ini_lees(const char* naam)
+{
+    std::string s; if (!lees_alles(g_map + L"\\Puppeteer.ini", s)) return "";
+    for (size_t a = 0; a < s.size();) { size_t e = s.find('\n', a); if (e == std::string::npos) e = s.size(); const std::string r = kaal(s.substr(a, e - a)); a = e + 1;
+        const size_t q = r.find('='); if (q != std::string::npos && r[0] != '#' && r[0] != ';' && kaal(r.substr(0, q)) == naam) return kaal(r.substr(q + 1)); }
+    return "";
+}
+static bool ini_schrijf(const char* naam, const std::string& w)
+{
+    const W p = g_map + L"\\Puppeteer.ini"; std::string s, uit; if (is_er(p) && !lees_alles(p, s)) return false;
+    const char* nl = s.empty() || s.find("\r\n") != std::string::npos ? "\r\n" : "\n"; bool klaar = false;
+    for (size_t a = 0; a < s.size();) { size_t e = s.find('\n', a); if (e == std::string::npos) e = s.size() - 1; const std::string rr = s.substr(a, e + 1 - a), r = kaal(rr); a = e + 1;
+        const size_t q = r.find('='); if (q != std::string::npos && r[0] != '#' && r[0] != ';' && kaal(r.substr(0, q)) == naam) { if (!klaar) uit += std::string(naam) + "=" + w + nl; klaar = true; } else uit += rr; }
+    if (!klaar) { if (!uit.empty() && uit.back() != '\n') uit += nl; uit += std::string(naam) + "=" + w + nl; }
+    return uit == s || schrijf_alles(p, uit);
+}
+
+/* ---- het spel zoeken en nakijken ---- */
+static const char* const EBOOT_SHA = "97c16981a0f5e123c10e424bbea3c1b301adcba0c649008e3685e9270287b4bf";      /* BCES00935 v01.00 */
+struct Spel { W map, elf, titel; int ontbreekt = 0; bool gevonden = false, versie = false, elf_goed = false, exe = false; bool klaar() const { return gevonden && versie && !ontbreekt && elf_goed && exe; } };
+static Spel g_spel;
+static W ansi_naar_w(const std::string& s) { W w(s.size() + 1, 0); const int n = MultiByteToWideChar(CP_ACP, 0, s.data(), (int)s.size(), &w[0], (int)w.size()); w.resize(n); return w; }
+static bool w_naar_ansi(const W& w, std::string& uit)
+{
+    char b[MAX_PATH * 2]; BOOL fout = FALSE; int n = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, w.c_str(), -1, b, sizeof b, 0, &fout);
+    if (n && !fout) { uit = b; return true; }
+    wchar_t kort[MAX_PATH]; if (!GetShortPathNameW(w.c_str(), kort, MAX_PATH)) return false;      /* rare tekens: dan de korte naam */
+    fout = FALSE; n = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, kort, -1, b, sizeof b, 0, &fout); if (!n || fout) return false; uit = b; return true;
+}
+static W sfo_titel(const W& p)                             /* TITLE_ID uit PARAM.SFO */
+{
+    std::string s; if (!lees_alles(p, s) || s.size() < 20 || memcmp(s.data(), "\0PSF", 4)) return L"";
+    auto u32 = [&](size_t o) { uint32_t v = 0; if (o + 4 <= s.size()) memcpy(&v, &s[o], 4); return v; }; auto u16 = [&](size_t o) { uint16_t v = 0; if (o + 2 <= s.size()) memcpy(&v, &s[o], 2); return v; };
+    const uint32_t k = u32(8), d = u32(12), n = u32(16);
+    for (uint32_t i = 0; i < n && i < 200; i++) { const size_t e = 20 + 16 * i, a = (size_t)k + u16(e), b = (size_t)d + u32(e + 12); if (a >= s.size() || b >= s.size()) break;
+        if (!strcmp(s.c_str() + a, "TITLE_ID")) { const std::string t(s.c_str() + b, strnlen(s.c_str() + b, std::min<size_t>(16, s.size() - b))); return W(t.begin(), t.end()); } }
+    return L"";
+}
+static bool elf_goed(const W& p) { std::string s; return lees_alles(p, s) && sha256_hex(s.data(), s.size()) == EBOOT_SHA; }
+static int ontbrekend(const W& m)
+{
+    static const wchar_t* const c[] = { L"11", L"12", L"13", L"21", L"22", L"23", L"31", L"32", L"33", L"41", L"42", L"43", L"51", L"52", L"53", L"61", L"62", L"63", L"71", L"72", L"73", L"74" };
+    const W d = m + L"\\USRDIR\\data\\"; int n = 0;
+    for (auto x : c) { n += !is_er(d + L"a" + x + L".img.dc"); n += !is_er(d + L"c" + x + L".paz"); }
+    for (auto x : { L"dddd.img", L"rou_hed.img.dc", L"sound\\stream\\fs_bgm.sgb", L"sound\\stream\\fs_demo.sgb", L"sound\\stream\\fs_amb_f.sgb", L"sound\\stream\\fs_amb_r.sgb" }) n += !is_er(d + x);
+    bool taal = false; for (int i = 0; i < 30 && !taal; i++) { wchar_t b[8]; wsprintfW(b, L"%02d", i); taal = is_er(d + b + L"\\other.img.dc"); }
+    return n + !taal;
+}
+static void zoek_spel()                                    /* zelfde volgorde als Puppeteer.exe zelf */
+{
+    Spel s; const W b = g_map + L"\\.."; const W vast = ansi_naar_w(ini_lees("SPELMAP"));
+    for (const W& p : { vast, g_map + L"\\disc", b + L"\\disc", g_map, b, g_map + L"\\disc\\PS3_GAME", b + L"\\disc\\PS3_GAME", g_map + L"\\PS3_GAME", b + L"\\PS3_GAME" })
+        if (!p.empty() && is_er(p + L"\\USRDIR\\data\\dddd.img")) { s.map = p; s.gevonden = true; break; }
+    if (s.gevonden) {
+        s.titel = sfo_titel(s.map + L"\\PARAM.SFO"); s.versie = s.titel.empty() || s.titel == L"BCES00935"; s.ontbreekt = ontbrekend(s.map);
+        for (const W& p : { g_map + L"\\EBOOT.elf", b + L"\\EBOOT.elf", s.map + L"\\USRDIR\\EBOOT.elf", s.map + L"\\..\\EBOOT.elf" }) if (is_er(p)) { s.elf = p; s.elf_goed = elf_goed(p); break; }
+    }
+    s.exe = is_er(g_map + L"\\Puppeteer.exe"); g_spel = s;
+}
+static W zoek_onder(const W& m, int diep)                  /* de gekozen map mag ook erboven liggen */
+{
+    if (is_er(m + L"\\USRDIR\\data\\dddd.img")) return m;
+    if (m.size() > 7 && !lstrcmpiW(m.c_str() + m.size() - 7, L"\\USRDIR") && is_er(m + L"\\data\\dddd.img")) return m.substr(0, m.size() - 7);
+    if (diep <= 0) return L"";
+    WIN32_FIND_DATAW f; HANDLE h = FindFirstFileW((m + L"\\*").c_str(), &f); if (h == INVALID_HANDLE_VALUE) return L""; W r;
+    do if ((f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(f.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && f.cFileName[0] != '.') r = zoek_onder(m + L"\\" + f.cFileName, diep - 1); while (r.empty() && FindNextFileW(h, &f));
+    FindClose(h); return r;
+}
+
+/* ---- toestand ---- */
+enum Scherm { HOOFD, KIEZEN, BEZIG };
+static Scherm g_scherm = HOOFD; static W g_melding; static bool g_fout, g_gecrasht; static HWND g_w; static HANDLE g_proces;
+static float g_open = 0, g_doel = 1; static bool g_start_na; static DWORD g_vorig; static float g_tijd;
+static std::atomic<int> g_iso_deel{ 0 }, g_iso_klaar{ 0 }; static std::atomic<bool> g_iso_stop{ false }; static HANDLE g_iso_draad; static W g_iso_pad, g_iso_doel; static iso::Fout g_iso_fout;
+static void meld(const W& t, bool fout = false) { g_melding = t; g_fout = fout; }
+static void ga_na() { g_scherm = g_spel.klaar() ? HOOFD : KIEZEN; }
+static bool onthoud_map(const W& m) { std::string a; if (!w_naar_ansi(m, a) || !ini_schrijf("SPELMAP", a)) { meld(T(L"Ik kan je keuze niet bewaren in Puppeteer.ini.", L"I can't save your choice in Puppeteer.ini."), true); return false; } return true; }
+
+static W kies(bool map, const wchar_t* titel, const wchar_t* soort, const wchar_t* filter)
+{
+    IFileOpenDialog* d = 0; W r; if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, 0, CLSCTX_INPROC_SERVER, IID_IFileOpenDialog, (void**)&d))) return r;
+    DWORD o = 0; d->GetOptions(&o); d->SetOptions(o | FOS_FORCEFILESYSTEM | (map ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST)); d->SetTitle(titel);
+    if (!map) { const COMDLG_FILTERSPEC f[] = { { soort, filter } }; d->SetFileTypes(1, f); }
+    IShellItem* i = 0; if (SUCCEEDED(d->Show(g_w)) && SUCCEEDED(d->GetResult(&i))) { PWSTR p = 0; if (SUCCEEDED(i->GetDisplayName(SIGDN_FILESYSPATH, &p))) { r = p; CoTaskMemFree(p); } i->Release(); }
+    d->Release(); return r;
+}
+static void kies_map()
+{
+    const W m = kies(true, T(L"Kies de map met je eigen spel", L"Choose the folder with your own game"), 0, 0); if (m.empty()) return;
+    const W s = zoek_onder(m, 3);
+    if (s.empty()) return meld(T(L"In die map vind ik geen Puppeteer. Kies de map waar PS3_GAME of USRDIR in zit.", L"I can't find Puppeteer in that folder. Choose the folder that contains PS3_GAME or USRDIR."), true);
+    if (!onthoud_map(s)) return;
+    g_melding.clear(); zoek_spel(); ga_na();
+}
+static DWORD WINAPI iso_draad(LPVOID) { g_iso_fout = iso::uitpakken(g_iso_pad, g_iso_doel, g_iso_deel, g_iso_stop); g_iso_klaar = 1; return 0; }
+static void kies_iso()
+{
+    const W p = kies(false, T(L"Kies de ISO van je eigen spel", L"Choose the ISO of your own game"), L"ISO", L"*.iso"); if (p.empty()) return;
+    g_iso_doel = g_map + L"\\disc"; for (int i = 2; is_er(g_iso_doel); i++) g_iso_doel = g_map + L"\\disc-" + std::to_wstring(i);     /* nooit over iets bestaands heen */
+    g_iso_pad = p; g_iso_deel = 0; g_iso_klaar = 0; g_iso_stop = false; g_melding.clear(); g_scherm = BEZIG; g_iso_draad = CreateThread(0, 0, iso_draad, 0, 0, 0);
+    if (!g_iso_draad) { g_scherm = KIEZEN; meld(T(L"Uitpakken lukt nu niet. Probeer het nog eens.", L"Can't unpack right now. Please try again."), true); }
+}
+static void iso_af()
+{
+    WaitForSingleObject(g_iso_draad, INFINITE); CloseHandle(g_iso_draad); g_iso_draad = 0; g_iso_klaar = 0;
+    switch (g_iso_fout) {
+    case iso::GOED: onthoud_map(g_iso_doel); break;
+    case iso::GESTOPT: meld(T(L"Uitpakken gestopt.", L"Unpacking stopped.")); break;
+    case iso::GEEN_PLAATS: meld(T(L"Er is niet genoeg plaats op je schijf om het spel uit te pakken.", L"There is not enough disk space to unpack the game."), true); break;
+    case iso::GEEN_SPEL: meld(T(L"In deze ISO zit geen Puppeteer.", L"This ISO does not contain Puppeteer."), true); break;
+    case iso::VERSLEUTELD: meld(T(L"Deze ISO is nog versleuteld. Je hebt een ontsleutelde kopie van je eigen schijf nodig.", L"This ISO is still encrypted. You need a decrypted copy of your own disc."), true); break;
+    default: meld(T(L"Uitpakken is mislukt. Misschien is de ISO beschadigd of de schijf vol.", L"Unpacking failed. The ISO may be damaged or the disk full."), true);
+    }
+    zoek_spel(); ga_na();
+}
+static void kies_elf()
+{
+    const W p = kies(false, T(L"Kies EBOOT.elf", L"Choose EBOOT.elf"), L"EBOOT.elf", L"*.elf"); if (p.empty()) return;
+    if (!elf_goed(p)) return meld(T(L"Dat is niet de juiste EBOOT.elf. Hij moet van de Europese versie 1.00 komen.", L"That is not the right EBOOT.elf. It must come from the European version 1.00."), true);
+    const W d = g_map + L"\\EBOOT.elf"; if (is_er(d) && lstrcmpiW(d.c_str(), p.c_str())) MoveFileExW(d.c_str(), (g_map + L"\\EBOOT-oud.elf").c_str(), MOVEFILE_REPLACE_EXISTING);
+    if (lstrcmpiW(d.c_str(), p.c_str()) && !CopyFileW(p.c_str(), d.c_str(), TRUE)) return meld(T(L"Ik kan EBOOT.elf niet naar deze map kopi\u00ebren.", L"I can't copy EBOOT.elf to this folder."), true);
+    g_melding.clear(); zoek_spel(); ga_na();
+}
+static void start_spel()
+{
+    STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi; W c = L"\"" + g_map + L"\\Puppeteer.exe\"";
+    if (!CreateProcessW((g_map + L"\\Puppeteer.exe").c_str(), &c[0], 0, 0, FALSE, 0, 0, g_map.c_str(), &si, &pi)) { g_doel = 1; return meld(T(L"Puppeteer.exe start niet. Misschien houdt je virusscanner hem tegen.", L"Puppeteer.exe won't start. Your virus scanner may be blocking it."), true); }
+    AllowSetForegroundWindow(pi.dwProcessId); CloseHandle(pi.hThread); g_proces = pi.hProcess; ShowWindow(g_w, SW_HIDE);
+}
+static void speel() { if (!g_spel.klaar() || g_start_na || g_proces) return; zoek_spel(); if (!g_spel.klaar()) return ga_na(); g_melding.clear(); g_gecrasht = false; g_start_na = true; g_doel = 0; }
+static void spel_af()
+{
+    DWORD c = 0; GetExitCodeProcess(g_proces, &c); CloseHandle(g_proces); g_proces = 0; g_gecrasht = c == 3 || c >= 0x80000000u;     /* 3 = de eigen foutmelding van het spel */
+    if (g_gecrasht) meld(T(L"Het spel is met een fout gestopt.", L"The game stopped with an error."), true);
+    g_open = 0; g_doel = 1; zoek_spel(); ga_na(); g_vorig = GetTickCount(); ShowWindow(g_w, SW_SHOW); SetForegroundWindow(g_w);
+}
+
+/* ---- instellingen ---- */
+struct Keuze { const char* w; const wchar_t *nl, *en; };
+struct Instel { const char* naam; const wchar_t *nl, *en; int vast; std::vector<Keuze> k; int nu = 0; };
+static std::vector<Instel> g_ins = {
+    { "RESOLUTIE", L"Resolutie", L"Resolution", 1, { { "720p", L"720p (PS3)", L"720p (PS3)" }, { "1080p", L"1080p", L"1080p" }, { "1440p", L"1440p", L"1440p" }, { "2160p", L"4K", L"4K" } } },
+    { "BEELDEN", L"Beelden per seconde", L"Frame rate", 1, { { "30", L"30 (PS3)", L"30 (PS3)" }, { "60", L"60", L"60" } } },
+    { "LICHT", L"Theaterlicht", L"Theatre lighting", 1, { { "uit", L"Uit", L"Off" }, { "mooi", L"Mooi", L"Nice" }, { "ultra", L"Ultra", L"Ultra" } } },
+    { "RSX_DISPLAY", L"Scherm", L"Display", 0, { { "borderless", L"Volledig", L"Full screen" }, { "windowed", L"Venster", L"Window" } } },
+    { "TAAL", L"Taal / Language", L"Taal / Language", 1, { { "en", L"English", L"English" }, { "nl", L"Nederlands", L"Nederlands" } } },
+};
+static void lees_ins()
+{
+    for (auto& i : g_ins) { const std::string v = ini_lees(i.naam); i.nu = i.vast; for (size_t k = 0; k < i.k.size(); k++) if (!_stricmp(v.c_str(), i.k[k].w)) i.nu = (int)k; }
+    if (ini_lees("TAAL").empty()) g_ins[4].nu = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_DUTCH;      /* nog niets gekozen: de taal van Windows */
+    g_nl = g_ins[4].nu == 1;
+}
+static void zet(int i, int d)
+{
+    auto& s = g_ins[i]; const int n = (int)s.k.size(), oud = s.nu; s.nu = (s.nu + d + n) % n;
+    if (!ini_schrijf(s.naam, s.k[s.nu].w)) { s.nu = oud; return meld(T(L"Ik kan niet in Puppeteer.ini schrijven.", L"I can't write to Puppeteer.ini."), true); }
+    if (i == 4) { g_nl = s.nu == 1; g_melding.clear(); }
+}
+
+/* ---- tekenen ---- */
+static const int LW = 1000, LH = 620;                      /* maten zonder schermschaal */
+static float S = 1; static int PW, PH; static HDC g_dc; static uint32_t* g_px; static std::vector<uint32_t> g_toneel, g_decor; static float g_decor_open = -1;
+struct Vlak { float x, y, b, h; std::function<void()> doe; std::function<void(int)> zij; };
+static std::vector<Vlak> g_v; static int g_onder = -1, g_fokus = -1; static bool g_toets;
+static G::PrivateFontCollection* g_fc[3]; static G::FontFamily* g_ff[3]; static int g_fs[3];
+enum { TITEL, TEKST, VET };
+static const G::ARGB GOUD = 0xFFF0CD84, CREME = 0xFFF6E9D6, DOF = 0xFFB9A48F, ROOD = 0xFFFF9C86, GROEN = 0xFFA9DD9A;
+static inline uint32_t rgb(float r, float g, float b) { auto k = [](float v) { return (uint32_t)(v < 0 ? 0 : v > 255 ? 255 : v); }; return 0xFF000000u | k(r) << 16 | k(g) << 8 | k(b); }
+static float korrel(int x, int y) { uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u; h = (h ^ h >> 13) * 1274126177u; return ((h ^ h >> 16) & 255) / 255.f - .5f; }
+static float glad(float a, float b, float x) { x = (x - a) / (b - a); x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3 - 2 * x); }
+static void maak_toneel()
+{
+    g_toneel.resize(PW * PH); const float vl = 508;
+    for (int py = 0; py < PH; py++) for (int px = 0; px < PW; px++) {
+        const float x = px / S, y = py / S, n = korrel(px, py) * 3;
+        float r, g, b; const float mx = (x - 500) / 500;
+        const float bundel = [&] { const float t = (y + 40) / 560, half = 70 + 250 * t, d = fabsf(x - 500) / half; return (1 - glad(.55f, 1.05f, d)) * (1 - .45f * t); }();
+        if (y < vl) { const float v = 1 - .75f * fabsf(mx); r = 17 * v + 5; g = 9 * v + 3; b = 26 * v + 9; r += 46 * bundel; g += 34 * bundel; b += 40 * bundel; }
+        else {                                             /* houten vloer in perspectief */
+            const float z = (y - vl) / (LH - vl), u = (x - 500) / (.55f + .75f * z) / 62; const float naad = fabsf(u - roundf(u)), pl = korrel((int)floorf(u + .5f), 7) * .35f;
+            float v = (.5f + .5f * z) * (1 + pl) * (naad < .018f ? .35f : 1) * (1 + .06f * sinf(u * 40 + z * 9)); r = 74 * v; g = 42 * v; b = 27 * v;
+            const float e = ((x - 500) / 330) * ((x - 500) / 330) + ((y - 556) / 44) * ((y - 556) / 44), l = 1 - glad(.35f, 1.15f, e); r *= .5f + 1.75f * l; g *= .5f + 1.65f * l; b *= .5f + 1.5f * l;
+        }
+        g_toneel[py * PW + px] = rgb(r + n, g + n, b + n);
+    }
+}
+/* o = 0 dicht, 1 open. De plooien schuiven in elkaar als het doek opzij gaat. */
+static void maak_decor(float o)
+{
+    g_decor = g_toneel; const float e = 1 - (1 - o) * (1 - o) * (1 - o);
+    for (int py = 0; py < PH; py++) {
+        const float y = py / S, b = 502 - e * (402 - 26 * glad(250, 620, y) - 10 * sinf(y * .011f)), licht = .62f + .38f * (1 - fabsf(y - 300) / 330);
+        for (int px = 0; px < PW; px++) {
+            const float x = px / S, q = x < 500 ? x : LW - x; uint32_t& p = g_decor[py * PW + px];
+            if (q > b) { const float s = 1 - glad(0, 34, q - b); if (s > 0 && e > .02f) { const float f = 1 - .6f * s; p = rgb((p >> 16 & 255) * f, (p >> 8 & 255) * f, (p & 255) * f); } continue; }
+            const float u = q / b, v = .5f + .5f * sinf(6.2832f * (u * 7.5f + .10f * sinf(u * 11) + .012f * sinf(y * .02f))), w = powf(v, 1.5f), rand = glad(0, 9, b - q);
+            const float k = (.13f + .87f * w) * licht * (.45f + .55f * u) * (.55f + .45f * rand), n = korrel(px, py) * 4;
+            if (y > 598 - 3 * v && y < 611) p = rgb(200 * k + n + 14, 150 * k + n + 8, 66 * k + n); else p = rgb(196 * k + n + 8, 22 * k + n * .5f + 3, 34 * k + n * .5f + 6);
+        }
+    }
+    for (int px = 0; px < PW; px++) {                      /* de kap bovenaan, met gouden rand */
+        const float x = px / S, a = fabsf(sinf(x * 3.14159f / 125)), on = 44 + 26 * a, v = .5f + .5f * sinf(x * .3f + 2 * a);
+        for (int py = 0; py < PH && py / S < on + 16; py++) {
+            const float y = py / S; uint32_t& p = g_decor[py * PW + px]; const float n = korrel(px, py) * 4;
+            if (y > on) { const float f = .45f + .55f * (y - on) / 16; p = rgb((p >> 16 & 255) * f, (p >> 8 & 255) * f, (p & 255) * f); }
+            else if (y > on - 8) { const float k = .55f + .45f * sinf(x * 1.9f); p = rgb(214 * k + n, 164 * k + n, 78 * k + n); }
+            else { const float k = (.22f + .6f * v) * (.4f + .6f * y / on); p = rgb(170 * k + n + 8, 18 * k + 3, 30 * k + 6); }
+        }
+    }
+    g_decor_open = o;
+}
+static float breed(G::Graphics& g, int f, float z, const W& s) { G::Font fo(g_ff[f], z, g_fs[f], G::UnitPixel); G::RectF r; g.MeasureString(s.c_str(), -1, &fo, G::PointF(0, 0), G::StringFormat::GenericTypographic(), &r); return r.Width; }
+/* lijn: 0 links, 1 midden, 2 rechts; y = bovenkant */
+static void tekst(G::Graphics& g, int f, float z, float x, float y, const W& s, G::ARGB k, int lijn = 1, bool schaduw = true)
+{
+    G::Font fo(g_ff[f], z, g_fs[f], G::UnitPixel); G::StringFormat sf(G::StringFormat::GenericTypographic()); sf.SetFormatFlags(sf.GetFormatFlags() | G::StringFormatFlagsNoWrap | G::StringFormatFlagsNoClip);
+    if (lijn) x -= breed(g, f, z, s) * (lijn == 1 ? .5f : 1);
+    if (schaduw) { G::SolidBrush b(G::Color(170, 8, 2, 6)); g.DrawString(s.c_str(), -1, &fo, G::PointF(x + 1.5f, y + 2), &sf, &b); }
+    G::SolidBrush b((G::Color(k))); g.DrawString(s.c_str(), -1, &fo, G::PointF(x, y), &sf, &b);
+}
+static float alinea(G::Graphics& g, int f, float z, float mx, float y, float br, const W& s, G::ARGB k)      /* geeft de nieuwe y */
+{
+    W r; for (size_t a = 0; a <= s.size();) { size_t e = s.find(L' ', a); if (e == W::npos) e = s.size(); const W w = s.substr(a, e - a), p = r.empty() ? w : r + L" " + w; if (!r.empty() && breed(g, f, z, p) > br) { tekst(g, f, z, mx, y, r, k); y += z * 1.4f; r = w; } else r = p; a = e + 1; }
+    if (!r.empty()) { tekst(g, f, z, mx, y, r, k); y += z * 1.4f; } return y;
+}
+static void pil(G::Graphics& g, float x, float y, int kant, G::ARGB k) { G::Pen p(G::Color(k), 2.2f); p.SetLineCap(G::LineCapRound, G::LineCapRound, G::DashCapFlat); g.DrawLine(&p, x - kant * 3.f, y - 6, x + kant * 3.f, y); g.DrawLine(&p, x + kant * 3.f, y, x - kant * 3.f, y + 6); }
+static void rond(G::GraphicsPath& p, float x, float y, float b, float h, float r) { p.AddArc(x, y, 2 * r, 2 * r, 180, 90); p.AddArc(x + b - 2 * r, y, 2 * r, 2 * r, 270, 90); p.AddArc(x + b - 2 * r, y + h - 2 * r, 2 * r, 2 * r, 0, 90); p.AddArc(x, y + h - 2 * r, 2 * r, 2 * r, 90, 90); p.CloseFigure(); }
+static int vlak(float x, float y, float b, float h, std::function<void()> f, std::function<void(int)> z = nullptr) { g_v.push_back({ x, y, b, h, f, z }); return (int)g_v.size() - 1; }
+static bool aan(int i) { return g_toets ? i == g_fokus : i == g_onder; }
+static void knop(G::Graphics& g, float mx, float y, float b, float h, const W& s, float z, std::function<void()> f, bool groot = false, bool kan = true)
+{
+    const float x = mx - b / 2; const int i = kan ? vlak(x, y, b, h, f) : -1; const bool a = kan && aan(i); G::GraphicsPath p; rond(p, x, y, b, h, groot ? 10.f : 7.f);
+    if (groot && kan) { if (a) { G::GraphicsPath q; rond(q, x - 7, y - 7, b + 14, h + 14, 16); G::SolidBrush gl(G::Color(70, 255, 214, 130)); g.FillPath(&gl, &q); } G::LinearGradientBrush br(G::PointF(0, y - 1), G::PointF(0, y + h + 1), G::Color(a ? 0xFFFFE9B0 : 0xFFF7D993), G::Color(a ? 0xFFDDA94F : 0xFFC58F3D)); g.FillPath(&br, &p); tekst(g, TITEL, z, mx, y + h / 2 - z * .66f, s, 0xFF3A0A12, 1, false); }
+    else { G::SolidBrush br(G::Color(a ? 230 : 190, a ? 92 : 52, a ? 24 : 14, a ? 34 : 22)); g.FillPath(&br, &p); G::Pen pn(G::Color(kan ? (a ? 0xFFFFE3A6 : 0xFFC79A55) : 0xFF6B5747), 1.4f); g.DrawPath(&pn, &p); tekst(g, groot ? TITEL : VET, z, mx, y + h / 2 - z * .66f, s, kan ? CREME : 0xFF8C7A6B, 1, false); }
+}
+static void link(G::Graphics& g, float mx, float y, const W& s, std::function<void()> f) { const float b = breed(g, TEKST, 16, s); const int i = vlak(mx - b / 2 - 8, y - 5, b + 16, 30, f); tekst(g, TEKST, 16, mx, y, s, aan(i) ? 0xFFFFE9B8 : DOF); G::Pen p(G::Color(aan(i) ? 0xFFFFE9B8 : 0xFF7D6A58), 1); g.DrawLine(&p, mx - b / 2, y + 21, mx + b / 2, y + 21); }
+static void vink(G::Graphics& g, float x, float y, bool goed) { G::Pen p(G::Color(goed ? GROEN : ROOD), 2.6f); p.SetLineCap(G::LineCapRound, G::LineCapRound, G::DashCapFlat); if (goed) { g.DrawLine(&p, x, y + 9, x + 5, y + 14); g.DrawLine(&p, x + 5, y + 14, x + 15, y + 3); } else { g.DrawLine(&p, x + 2, y + 4, x + 13, y + 15); g.DrawLine(&p, x + 13, y + 4, x + 2, y + 15); } }
+
+static void teken_hoofd(G::Graphics& g)
+{
+    knop(g, 500, 286, 300, 74, T(L"SPELEN", L"PLAY"), 34, speel, true);
+    if (!g_melding.empty()) { tekst(g, VET, 18, 500, 374, g_melding, g_fout ? ROOD : CREME); if (g_gecrasht) link(g, 500, 400, T(L"Logboek tonen", L"Show log file"), [] { ShellExecuteW(0, L"open", L"explorer.exe", (L"/select,\"" + g_map + L"\\Puppeteer-log.txt\"").c_str(), 0, SW_SHOWNORMAL); }); }
+    G::GraphicsPath p; rond(p, 128, 440, 744, 78, 10); G::SolidBrush b(G::Color(176, 16, 5, 12)); g.FillPath(&b, &p); G::Pen pn(G::Color(0x90C79A55), 1); g.DrawPath(&pn, &p);
+    for (int i = 0; i < 5; i++) {
+        const float mx = 202 + i * 149.f; auto& s = g_ins[i]; const int v = vlak(mx - 72, 446, 144, 66, [i] { zet(i, 1); }, [i](int d) { zet(i, d); }); const bool a = aan(v);
+        if (a) { G::GraphicsPath q; rond(q, mx - 72, 446, 144, 66, 7); G::SolidBrush h(G::Color(60, 240, 205, 132)); g.FillPath(&h, &q); }
+        tekst(g, TEKST, 15, mx, 454, T(s.nl, s.en), a ? CREME : DOF); tekst(g, VET, 18, mx, 480, T(s.k[s.nu].nl, s.k[s.nu].en), GOUD); pil(g, mx - 64, 492, -1, a ? 0xFFFFE9B8 : 0xFF9C8266); pil(g, mx + 64, 492, 1, a ? 0xFFFFE9B8 : 0xFF9C8266);
+    }
+    link(g, 500, 532, T(L"Ander spel kiezen", L"Choose another game"), [] { g_melding.clear(); g_scherm = KIEZEN; });
+}
+static void teken_kiezen(G::Graphics& g)
+{
+    const Spel& s = g_spel; G::GraphicsPath p; rond(p, 190, 236, 620, 296, 12); G::SolidBrush b(G::Color(190, 16, 5, 12)); g.FillPath(&b, &p); G::Pen pn(G::Color(0x90C79A55), 1); g.DrawPath(&pn, &p);
+    if (!s.gevonden) {
+        tekst(g, TITEL, 26, 500, 256, T(L"Kies je eigen spel", L"Choose your own game"), GOUD);
+        const float y = alinea(g, TEKST, 18, 500, 300, 550, T(L"In deze launcher zit geen spel. Je hebt een kopie nodig van je eigen PS3-schijf van Puppeteer, Europese versie. De meeste pc-lezers kunnen de schijf zelf niet lezen.", L"This launcher contains no game. You need a copy of your own PS3 disc of Puppeteer, European version. Most PC drives can't read the disc itself."), CREME);
+        knop(g, 382, y + 14, 210, 48, T(L"Map kiezen", L"Choose folder"), 19, kies_map); knop(g, 618, y + 14, 210, 48, T(L"ISO kiezen", L"Choose ISO"), 19, kies_iso);
+        if (!g_melding.empty()) alinea(g, VET, 17, 500, y + 80, 560, g_melding, g_fout ? ROOD : CREME);
+        return;
+    }
+    tekst(g, TITEL, 24, 500, 250, s.klaar() ? T(L"Je spel is klaar", L"Your game is ready") : T(L"Bijna klaar", L"Almost there"), GOUD); float y = 292;
+    auto regel = [&](bool ok, const W& t) { vink(g, 232, y + 2, ok); tekst(g, TEKST, 18, 260, y, t, ok ? CREME : ROOD, 0); y += 29; };
+    regel(s.versie, s.versie ? W(T(L"Puppeteer, Europese versie", L"Puppeteer, European version")) : W(T(L"Dit is versie ", L"This is version ")) + s.titel + T(L", alleen BCES00935 werkt", L", only BCES00935 works"));
+    regel(!s.ontbreekt, s.ontbreekt ? W(T(L"Er ontbreken spelbestanden: ", L"Missing game files: ")) + std::to_wstring(s.ontbreekt) : W(T(L"Alle spelbestanden zijn er", L"All game files are there")));
+    regel(s.elf_goed, s.elf_goed ? T(L"EBOOT.elf klopt", L"EBOOT.elf is correct") : s.elf.empty() ? T(L"EBOOT.elf ontbreekt nog", L"EBOOT.elf is still missing") : T(L"EBOOT.elf is van een andere versie", L"EBOOT.elf is from another version"));
+    regel(s.exe, s.exe ? T(L"Puppeteer.exe staat klaar", L"Puppeteer.exe is ready") : T(L"Puppeteer.exe ontbreekt: bouw die uit je eigen spel, zie README", L"Puppeteer.exe is missing: build it from your own game, see README"));
+    y += 4; if (!g_melding.empty()) y = alinea(g, VET, 16, 500, y, 580, g_melding, g_fout ? ROOD : CREME);
+    else if (!s.elf_goed && s.versie) y = alinea(g, TEKST, 16, 500, y, 580, T(L"Die maak je met RPCS3: Utilities, Decrypt PS3 Binaries, en kies daar EBOOT.BIN uit de map USRDIR van je spel.", L"Make it with RPCS3: Utilities, Decrypt PS3 Binaries, then pick EBOOT.BIN from your game's USRDIR folder."), DOF);
+    const float ky = 478; if (s.klaar()) { knop(g, 304, ky, 180, 42, T(L"Terug", L"Back"), 18, [] { g_melding.clear(); g_scherm = HOOFD; }); }
+    else if (!s.elf_goed && s.versie) knop(g, 304, ky, 180, 42, T(L"EBOOT.elf kiezen", L"Choose EBOOT.elf"), 18, kies_elf);
+    else knop(g, 304, ky, 180, 42, T(L"Opnieuw kijken", L"Check again"), 18, [] { g_melding.clear(); zoek_spel(); ga_na(); });
+    knop(g, 500, ky, 180, 42, T(L"Andere map", L"Other folder"), 18, kies_map); knop(g, 696, ky, 180, 42, T(L"Andere ISO", L"Other ISO"), 18, kies_iso);
+}
+static void teken_bezig(G::Graphics& g)
+{
+    G::GraphicsPath p; rond(p, 210, 260, 580, 220, 12); G::SolidBrush b(G::Color(190, 16, 5, 12)); g.FillPath(&b, &p); const int d = g_iso_deel;
+    tekst(g, TITEL, 24, 500, 282, T(L"Je spel wordt uitgepakt", L"Unpacking your game"), GOUD); tekst(g, TEKST, 17, 500, 322, T(L"Dit kan een paar minuten duren.", L"This can take a few minutes."), CREME);
+    G::GraphicsPath q; rond(q, 270, 362, 460, 18, 9); G::SolidBrush o(G::Color(255, 40, 16, 22)); g.FillPath(&o, &q); if (d > 0) { G::GraphicsPath v; rond(v, 270, 362, 18 + 442.f * d / 1000, 18, 9); G::SolidBrush gb((G::Color(GOUD))); g.FillPath(&gb, &v); }
+    tekst(g, VET, 17, 500, 390, std::to_wstring(d / 10) + L"%", CREME); knop(g, 500, 424, 170, 40, T(L"Stoppen", L"Stop"), 18, [] { g_iso_stop = true; });
+}
+static void teken()
+{
+    if (fabsf(g_decor_open - g_open) > 1e-4f) maak_decor(g_open);
+    memcpy(g_px, g_decor.data(), (size_t)PW * PH * 4); g_v.clear();
+    G::Graphics g(g_dc); g.SetSmoothingMode(G::SmoothingModeAntiAlias); g.SetTextRenderingHint(G::TextRenderingHintAntiAlias); g.ScaleTransform(S, S);
+    const float a = glad(.55f, 1, g_open);
+    if (a > 0) {                                           /* stofjes in de spot */
+        for (int i = 0; i < 46; i++) { const float q = korrel(i, 3) + .5f, r = korrel(i, 9) + .5f, t = fmodf(q + g_tijd * (.006f + .012f * r), 1), y = 70 + 430 * (1 - t), h = 50 + 200 * (y / 560), x = 500 + (korrel(i, 21) * 2) * h + 12 * sinf(g_tijd * .5f + i), l = sinf(3.1416f * t) * (.35f + .65f * r) * a; G::SolidBrush b(G::Color((BYTE)(110 * l), 255, 236, 200)); const float z = 1.2f + 1.8f * r; g.FillEllipse(&b, x, y, z, z); }
+    }
+    if (a >= .99f) {
+        tekst(g, TITEL, 74, 500, 92, L"PUPPETEER", GOUD); tekst(g, TEKST, 21, 500, 182, T(L"op pc  \u00b7  onofficieel fanproject van MrBrenske", L"on PC  \u00b7  unofficial fan project by MrBrenske"), CREME);
+        if (g_scherm == HOOFD) teken_hoofd(g); else if (g_scherm == KIEZEN) teken_kiezen(g); else teken_bezig(g);
+        tekst(g, TEKST, 13, 500, 584, T(L"Puppeteer is eigendom van Sony Interactive Entertainment. Dit project is niet verbonden aan Sony.", L"Puppeteer is the property of Sony Interactive Entertainment. This project is not affiliated with Sony."), 0xFFC4B09C);
+    }
+    const int m = vlak(906, 8, 36, 30, [] { ShowWindow(g_w, SW_MINIMIZE); }), s = vlak(948, 8, 36, 30, [] { PostMessageW(g_w, WM_CLOSE, 0, 0); });
+    G::Pen pm(G::Color(aan(m) ? 0xFFFFFFFF : 0xFFE0C9A8), 2), ps(G::Color(aan(s) ? 0xFFFFFFFF : 0xFFE0C9A8), 2); g.DrawLine(&pm, 917.f, 25.f, 931.f, 25.f); g.DrawLine(&ps, 960.f, 17.f, 972.f, 29.f); g.DrawLine(&ps, 972.f, 17.f, 960.f, 29.f);
+}
+static int raak(int px, int py) { const float x = px / S, y = py / S; for (int i = (int)g_v.size() - 1; i >= 0; i--) { auto& v = g_v[i]; if (x >= v.x && x < v.x + v.b && y >= v.y && y < v.y + v.h) return i; } return -1; }
+static void verf() { teken(); HDC d = GetDC(g_w); BitBlt(d, 0, 0, PW, PH, g_dc, 0, 0, SRCCOPY); ReleaseDC(g_w, d); }
+
+static LRESULT CALLBACK venster(HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    switch (m) {
+    case WM_TIMER: {
+        if (g_proces) { if (WaitForSingleObject(g_proces, 0) == WAIT_OBJECT_0) spel_af(); return 0; }
+        if (g_iso_klaar) iso_af();
+        const DWORD n = GetTickCount(); const float dt = std::min(.1f, (n - g_vorig) / 1000.f); g_vorig = n; g_tijd += dt;
+        if (g_open < g_doel) g_open = std::min(g_doel, g_open + dt / 1.5f); else if (g_open > g_doel) g_open = std::max(g_doel, g_open - dt / .8f);
+        if (g_start_na && g_open <= 0) { g_start_na = false; verf(); start_spel(); return 0; }
+        if (!IsIconic(w)) verf(); return 0; }
+    case WM_MOUSEMOVE: { TRACKMOUSEEVENT t = { sizeof t, TME_LEAVE, w, 0 }; TrackMouseEvent(&t); g_toets = false; g_onder = raak(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0; }
+    case WM_MOUSELEAVE: g_onder = -1; return 0;
+    case WM_SETCURSOR: if (LOWORD(lp) == HTCLIENT) { SetCursor(LoadCursorW(0, (LPCWSTR)(g_onder >= 0 ? IDC_HAND : IDC_ARROW))); return TRUE; } break;
+    case WM_LBUTTONDOWN: {
+        const int i = raak(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); if (i < 0) { ReleaseCapture(); SendMessageW(w, WM_NCLBUTTONDOWN, HTCAPTION, 0); return 0; }     /* naast de knoppen: venster verslepen */
+        const Vlak v = g_v[i]; if (v.zij) v.zij(GET_X_LPARAM(lp) / S < v.x + v.b / 3 ? -1 : 1); else v.doe(); return 0; }
+    case WM_MOUSEWHEEL: if (g_onder >= 0 && g_onder < (int)g_v.size() && g_v[g_onder].zij) { const auto z = g_v[g_onder].zij; z(GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1); } return 0;
+    case WM_KEYDOWN: {
+        if (wp == VK_ESCAPE) { if (g_scherm == KIEZEN && g_spel.klaar()) { g_melding.clear(); g_scherm = HOOFD; } return 0; }
+        const int n = (int)g_v.size(); if (!n || g_open < .99f) return 0; if (!g_toets || g_fokus >= n) { const bool eerst = !g_toets; g_toets = true; g_fokus = std::min(std::max(g_fokus, 0), n - 1); if (eerst && wp != VK_RETURN) return 0; }
+        const Vlak v = g_v[g_fokus]; if (v.zij && (wp == VK_LEFT || wp == VK_RIGHT)) { v.zij(wp == VK_LEFT ? -1 : 1); return 0; }
+        if (wp == VK_RETURN || wp == VK_SPACE) v.doe(); else if (wp == VK_DOWN || wp == VK_RIGHT || (wp == VK_TAB && !(GetKeyState(VK_SHIFT) & 0x8000))) g_fokus = (g_fokus + 1) % n; else if (wp == VK_UP || wp == VK_LEFT || wp == VK_TAB) g_fokus = (g_fokus + n - 1) % n;
+        return 0; }
+    case WM_PAINT: { PAINTSTRUCT p; HDC d = BeginPaint(w, &p); BitBlt(d, 0, 0, PW, PH, g_dc, 0, 0, SRCCOPY); EndPaint(w, &p); return 0; }
+    case WM_ERASEBKGND: return 1;
+    case WM_CLOSE: if (g_iso_draad) { g_iso_stop = true; WaitForSingleObject(g_iso_draad, 20000); } DestroyWindow(w); return 0;
+    case WM_DESTROY: PostQuitMessage(0); return 0;
+    }
+    return DefWindowProcW(w, m, wp, lp);
+}
+int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int)
+{
+    CreateMutexW(0, FALSE, L"PuppeteerLauncherMrBrenske"); if (GetLastError() == ERROR_ALREADY_EXISTS) { if (HWND o = FindWindowW(L"PuppeteerLauncher", 0)) { if (IsWindowVisible(o)) { ShowWindow(o, SW_RESTORE); SetForegroundWindow(o); } } return 0; }
+    SetProcessDPIAware(); CoInitializeEx(0, COINIT_APARTMENTTHREADED); wchar_t b[MAX_PATH]; GetModuleFileNameW(0, b, MAX_PATH); g_map = b; g_map.resize(g_map.find_last_of(L"\\/")); SetCurrentDirectoryW(g_map.c_str());
+    G::GdiplusStartupInput gi; ULONG_PTR gt; G::GdiplusStartup(&gt, &gi, 0);
+    const struct { const unsigned char* d; int n; } fd[3] = { { F_TITEL, sizeof F_TITEL }, { F_TEKST, sizeof F_TEKST }, { F_VET, sizeof F_VET } };
+    for (int i = 0; i < 3; i++) { g_fc[i] = new G::PrivateFontCollection; g_fc[i]->AddMemoryFont(fd[i].d, fd[i].n); g_ff[i] = new G::FontFamily; int n = 0; g_fc[i]->GetFamilies(1, g_ff[i], &n); if (!n) { delete g_ff[i]; g_ff[i] = new G::FontFamily(i ? L"Segoe UI" : L"Georgia"); } g_fs[i] = 0; for (int s : { 0, 1, 2, 3 }) if (g_ff[i]->IsStyleAvailable(s)) { g_fs[i] = s; break; } }
+    HDC sd = GetDC(0); S = GetDeviceCaps(sd, LOGPIXELSX) / 96.f; RECT wr; SystemParametersInfoW(SPI_GETWORKAREA, 0, &wr, 0); S = std::max(.6f, std::min(S, std::min((wr.right - wr.left) / (float)LW, (wr.bottom - wr.top) / (float)LH))); PW = (int)(LW * S); PH = (int)(LH * S);
+    BITMAPINFO bi = {}; bi.bmiHeader = { sizeof bi.bmiHeader, PW, -PH, 1, 32, BI_RGB }; g_dc = CreateCompatibleDC(sd); SelectObject(g_dc, CreateDIBSection(sd, &bi, DIB_RGB_COLORS, (void**)&g_px, 0, 0)); ReleaseDC(0, sd); if (!g_px) return 1;
+    lees_ins(); zoek_spel(); ga_na(); maak_toneel();
+    WNDCLASSW c = {}; c.lpfnWndProc = venster; c.hInstance = hi; c.hIcon = LoadIconW(hi, L"ICOON"); c.lpszClassName = L"PuppeteerLauncher"; RegisterClassW(&c);
+    g_w = CreateWindowExW(WS_EX_APPWINDOW, c.lpszClassName, L"Puppeteer Launcher", WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU, wr.left + (wr.right - wr.left - PW) / 2, wr.top + (wr.bottom - wr.top - PH) / 2, PW, PH, 0, 0, hi, 0); if (!g_w) return 1;
+    teken(); ShowWindow(g_w, SW_SHOW); g_vorig = GetTickCount(); SetTimer(g_w, 1, 16, 0);
+    MSG q; while (GetMessageW(&q, 0, 0, 0) > 0) { TranslateMessage(&q); DispatchMessageW(&q); } return 0;
+}

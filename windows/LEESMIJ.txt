@@ -1,5 +1,10 @@
 PUPPETEER VOOR WINDOWS - testversie 15 (25 december 2026)
 
+DE LAUNCHER
+Dubbelklik op "Puppeteer Launcher.exe". Hij zoekt je spel, kijkt na of alles klopt en start het.
+Resolutie, beelden per seconde, theaterlicht, scherm en taal kies je onderaan. Puppeteer.exe
+rechtstreeks starten kan ook nog. De launcher zelf bevat niets van het spel.
+
 STARTEN
 Dubbelklik op Puppeteer.exe. De map Puppeteer-PC moet naast de map "disc" en
 naast EBOOT.elf staan.
