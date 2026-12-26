@@ -169,6 +169,16 @@ NextRouteDisp, KutaroCollDisp, SetupList/StageList_Debug.txt, "eval script/scrap
 - Filmrecorder voor de trailer (alleen Linux): `/tmp/film` en `hulpscripts/film.py`.
 - Bij de tijgerbaas (a13_HT2_Lb) blijft het rechterdoek dicht als je de scenes ervoor overslaat met go_to_next_layer: het levelscript sluit en opent dat doek zelf (Request_close_curtain).
 
+## Negentiende versie (download 0.1.0): het spel wordt bij de speler gemaakt
+- builder/build_game.py: van EBOOT.elf tot Puppeteer.exe. De omzetting is tekst voor tekst gelijk aan die van testversie 16 (24 PPU-bestanden bij
+  --chunk-lines 100000, en alle 48 SPU-programma's). De 17 SPU-ELF's uit de EBOOT zonder extra opties; wwspm met --return-entries; jobs, WWS en het
+  rekenblok zoals zetom.py. Standaard --chunk-lines 30000: kleinere stukken, ca. 330 MB geheugen per compiler.
+- Onze eigen code zit als objectbestanden in de kit en wordt alleen gelinkt. clang 18.1.8 (llvm-mingw) met de koppen en bibliotheken van
+  Ubuntus mingw-w64, zodat het resultaat hetzelfde is als dat van windows/confwin.sh.
+- params.py maakt de lijst met instelbare waarden (dbg_params) uit EBOOT.elf; die staat dus niet meer in de broncode.
+- Launcher: knop "Spel maken", in een taak (job object) die stopt met de launcher, verder waar het was, log in Puppeteer-build-log.txt.
+  Puppeteer.exe.txt onthoudt met welke kit het spel gemaakt is.
+
 ## Achttiende versie (testversie 16)
 - Vastlopen "texture ... failed: 0x8007000E": eng_fallback_depth hield 8 dieptebuffers bij; het theaterlicht en de tussenbeelden vragen er 13.
   De rest werd elk beeld opnieuw gemaakt en nooit vrijgegeven (4 GB vol in ca. 15 s). Nu 64, en de oudste gaat weg.

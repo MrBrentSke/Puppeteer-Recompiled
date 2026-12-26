@@ -27,7 +27,8 @@
 #include "licht.h"
 #include "texpak.h"
 #include "dbg_studio.h"
-#include "dbg_params.inc"
+#include "dbg_params.h"
+struct Waarden { const DbgWaarde *begin() const { return kWaarden; } const DbgWaarde *end() const { return kWaarden + kWaardenN; } }; static Waarden g_waarden() { return {}; }
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -306,11 +307,11 @@ Regel schakel(const std::string& n, bool aan, std::function<void()> f, const std
 Regel getal(const std::string& n, const std::string& w, std::function<void(int)> f, std::function<void()> doe = nullptr, const std::string& u = "") { Regel r; r.s = Regel::GETAL; r.naam = n; r.waarde = w; r.stel = std::move(f); r.doe = std::move(doe); r.uitleg = u; return r; }
 Regel schakelaar(const std::string& n, std::atomic<bool>& b, const std::string& u = "") { return schakel(n, b, [&b] { b = !b; }, u); }
 
-float waarde(const char* g, const char* n) { for (auto& w : kWaarden) if (!strcmp(w.groep, g) && !strcmp(w.naam, n)) return rdf(w.ea + 0x3C); return 0; }
-void zetwaarde(const char* g, const char* n, float f) { for (auto& w : kWaarden) if (!strcmp(w.groep, g) && !strcmp(w.naam, n)) wrf(w.ea + 0x3C, f); }
+float waarde(const char* g, const char* n) { for (const DbgWaarde& w : g_waarden()) if (!strcmp(w.groep, g) && !strcmp(w.naam, n)) return rdf(w.ea + 0x3C); return 0; }
+void zetwaarde(const char* g, const char* n, float f) { for (const DbgWaarde& w : g_waarden()) if (!strcmp(w.groep, g) && !strcmp(w.naam, n)) wrf(w.ea + 0x3C, f); }
 std::vector<float> g_begin;                       /* de waarden zoals het spel ze had */
-void bewaar_begin() { if (!g_begin.empty()) return; for (auto& w : kWaarden) g_begin.push_back(rdf(w.ea + 0x3C)); }
-int zoekwaarde(const char* g, const char* n) { int i = 0; for (auto& w : kWaarden) { if (!strcmp(w.groep, g) && !strcmp(w.naam, n)) return i; i++; } return -1; }
+void bewaar_begin() { if (!g_begin.empty()) return; for (const DbgWaarde& w : g_waarden()) g_begin.push_back(rdf(w.ea + 0x3C)); }
+int zoekwaarde(const char* g, const char* n) { int i = 0; for (const DbgWaarde& w : g_waarden()) { if (!strcmp(w.groep, g) && !strcmp(w.naam, n)) return i; i++; } return -1; }
 Regel waarderegel(const std::string& naam, int i, const std::string& u = "")
 {
     if (i < 0) return tekstr(naam, "?");
@@ -338,7 +339,7 @@ void bouw()
         g_r.push_back(sub("Beeldlagen en weergave", B_WEERGAVE, "Hoe het beeld is opgebouwd; HUD aan en uit"));
         g_r.push_back(sub("Spullen maken", B_SPAWN, "Voorwerpen in het level zetten"));
         g_r.push_back(sub("Levels", B_LEVELS, "Naar de volgende sc\xC3\xA8ne springen"));
-        g_r.push_back(sub("Alle spelwaarden", B_WAARDEN, fm("%d waarden van de makers, live aan te passen", (int)(sizeof kWaarden / sizeof kWaarden[0]))));
+        g_r.push_back(sub("Alle spelwaarden", B_WAARDEN, fm("%d waarden van de makers, live aan te passen", kWaardenN)));
         g_r.push_back(sub("Eigen script", B_SCRIPT, "Voer je eigen Lua-script uit"));
         g_r.push_back(schakelaar("Info op het scherm", g_info, "Beelden per seconde, plek, sc\xC3\xA8ne"));
         g_r.push_back(knop("Spel afsluiten", [] { static double t0; if (nu() - t0 < 4) { beeld::bewaar(); invoer::bewaar(); ps3_host_quit("menu"); } else { t0 = nu(); meld("Zeker? Druk nog een keer", true); } }, "Wat je na het laatste opslagpunt deed, ben je kwijt"));
@@ -433,12 +434,12 @@ void bouw()
         g_r.push_back(knop("Volgende sc\xC3\xA8ne", [] { lua("go_to_next_layer(1) return 1", "Volgende sc\xC3\xA8ne..."); g_sluitzo = true; }, "Kan een stuk van het verhaal overslaan"));
         break;
     case B_WAARDEN: {
-        g_titel = "Alle spelwaarden"; int i = 0, n = sizeof kWaarden / sizeof kWaarden[0];
+        g_titel = "Alle spelwaarden"; int i = 0, n = kWaardenN;
         while (i < n) { int j = i, a = 0; while (j < n && !strcmp(kWaarden[j].groep, kWaarden[i].groep)) { if (!g_begin.empty() && rdf(kWaarden[j].ea + 0x3C) != g_begin[j]) a++; j++; }
             Regel r = knop(kWaarden[i].groep, [i] { g_groep = i; ga(B_WAARDEN2); }); r.s = Regel::SUB; r.waarde = a ? fm("%d veranderd", a) : fm("%d", j - i); g_r.push_back(r); i = j; }
         break; }
     case B_WAARDEN2: {
-        g_titel = kWaarden[g_groep].groep; const int n = sizeof kWaarden / sizeof kWaarden[0];
+        g_titel = kWaarden[g_groep].groep; const int n = kWaardenN;
         for (int i = g_groep; i < n && !strcmp(kWaarden[i].groep, kWaarden[g_groep].groep); i++) g_r.push_back(waarderegel(kWaarden[i].naam, i, "Links en rechts: aanpassen. L1 en R1: grote stappen. Kruisje: terug naar normaal"));
         break; }
     case B_SCRIPT:

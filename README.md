@@ -5,8 +5,21 @@
 An unofficial, work-in-progress native PC port of the 2013 PlayStation 3 game *Puppeteer*, by **MrBrenske**, built together with Claude (AI).
 It uses static recompilation with [ps3recomp-ce](https://github.com/dysasm/ps3recomp-ce).
 
-> **This repository contains no game.** No game code, no game files, no keys and no ready-to-play download.
+> **There is no game in here.** No game code, no game files and no keys, also not in the download.
 > You need your own legally obtained copy of the game. Please don't ask for or share game files here.
+
+## How to play
+
+You need Windows 10 or 11 (64-bit), a processor with AVX2, a DirectX 12 graphics card, 3 GB of free space, and a decrypted copy of
+your own **European** disc (BCES00935, version 1.00).
+
+1. Download `Puppeteer-Recompiled-…-Windows-x64.zip` from **[Releases](../../releases)** and unpack it in a normal folder, such as Documents.
+2. Start **Puppeteer Launcher.exe** and choose your game (a folder with `PS3_GAME`, or a decrypted ISO). It also asks for `EBOOT.elf`:
+   make that with RPCS3 (Utilities, Decrypt PS3 Binaries) from `EBOOT.BIN` in `PS3_GAME/USRDIR`.
+3. Click **Build game**. Your PC builds the game from your own copy. This happens once and takes some minutes.
+4. Click **Play**.
+
+Don't share the `Puppeteer.exe` that comes out: it holds the game's own code.
 
 *Puppeteer* is the property of Sony Interactive Entertainment. This project is not affiliated with or endorsed by Sony.
 
@@ -17,7 +30,7 @@ It uses static recompilation with [ps3recomp-ce](https://github.com/dysasm/ps3re
 - Theatre lighting: light beams from the game's own lamps, soft shadows, bounce light and glow
 - Keyboard, mouse and controller, all remappable
 - Faster loading
-- A launcher that finds and checks your own copy of the game, unpacks a decrypted ISO and changes the settings (English and Dutch)
+- A launcher that finds and checks your own copy, unpacks a decrypted ISO, builds the game from it and changes the settings (English and Dutch)
 - Debug Mode in the pause menu: free camera, cheats, model viewer, texture viewer (English and Dutch)
 
 ## Known problems
@@ -31,6 +44,7 @@ It uses static recompilation with [ps3recomp-ce](https://github.com/dysasm/ps3re
 | Folder | Contents |
 |---|---|
 | `puppeteer/` | Everything written for this game: display, lighting, input, Debug Mode |
+| `builder/` | Builds the game from the player's own copy |
 | `launcher/` | The Windows launcher; `launcher/bouw.sh` builds it with mingw-w64 |
 | `patches/` | Changes to ps3recomp-ce |
 | `spu/` | Registration table for the recompiled SPU programs (not the programs themselves) |
@@ -40,17 +54,16 @@ It uses static recompilation with [ps3recomp-ce](https://github.com/dysasm/ps3re
 
 ## Building
 
-There is no one-click build yet; this is for people who know their way around recompilation.
+Players don't need this: the launcher does it all. For developers:
 
-1. Get ps3recomp-ce at commit `7cd6f8a` and apply `patches/ps3recomp-ce-puppeteer.patch` with `git apply`.
-2. Use the decrypted executable from **your own** copy of BCES00935 v01.00 (Europe). Its SHA-256 is in `docs/NOTITIES.md`.
-3. Recompile the PPU code with ps3recomp-ce. `tools/relift.sh` shows the options and hook addresses.
-4. Recompile the SPU programs. `tools/zetkern.py` and `tools/zetom.py` show how the extra ones were done.
-5. Build with CMake. `windows/confwin.sh` shows the settings for a Windows build made on Linux.
+- `builder/build_game.py` goes from `EBOOT.elf` to `Puppeteer.exe`: it checks the file, translates the PowerPC and SPU code with
+  ps3recomp-ce, compiles the result and links it with our own code. The launcher runs it with the kit from the download.
+- `builder/make_kit.sh` puts that kit together and `builder/make_release.sh` makes the zip. `builder/check_kit.py` looks for pieces of the game in it.
+- To work on the port itself: get ps3recomp-ce at commit `7cd6f8a`, apply `patches/ps3recomp-ce-puppeteer.patch`, run
+  `build_game.py --only-lift` to translate your own game, put its `ppu` output in `recompiled/` and its `spu` output in `spu/`, and build with
+  CMake. `windows/confwin.sh` shows the settings for a Windows build made on Linux.
 
-6. Put `Puppeteer.exe` and the launcher in one folder and start the launcher. It does not build the game for you yet.
-
-The output of steps 3 and 4 is derived from the game. **Never commit it.** The `.gitignore` blocks the usual names.
+The translated code is derived from the game. **Never commit it.** The `.gitignore` blocks the usual names.
 
 ## Licence
 

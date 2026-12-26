@@ -28,3 +28,8 @@ bv/
 bw/
 Puppeteer-log*.txt
 Puppeteer-meting*.txt
+kit/
+Puppeteer.exe.txt
+Puppeteer-build-log.txt
+params_recomp.cpp
+__pycache__/

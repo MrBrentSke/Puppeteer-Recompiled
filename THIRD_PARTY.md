@@ -26,3 +26,14 @@
 
 - **stb_image** (public domain / MIT): `puppeteer/stb_image.h`, licence text at the end of the file.
 - **Cinzel** and **Jost** fonts (SIL Open Font License 1.1): `puppeteer/OFL-Cinzel.txt`, `puppeteer/OFL-Jost.txt`.
+
+## Extra parts in the download (Releases)
+
+The download has a `kit` folder with the tools that build the game on your own PC. The licence texts are in `kit/licenses`.
+
+- **clang and lld** 18.1.8, from [llvm-mingw 20240619](https://github.com/mstorsjo/llvm-mingw/releases/tag/20240619) (Apache 2.0 with LLVM exception), unchanged.
+- **Python** 3.12.7, from [python-build-standalone 20241016](https://github.com/astral-sh/python-build-standalone/releases/tag/20241016) (PSF licence), with unused parts left out.
+- **mingw-w64** 11.0.1 headers and libraries (public domain and permissive licences), unchanged from the Ubuntu 24.04 package `mingw-w64-x86-64-dev`.
+- **libstdc++, libgcc and their headers** 13.2.0 (GPL 3 with the GCC Runtime Library Exception), unchanged from the Ubuntu 24.04 package `gcc-mingw-w64-x86-64-posix` 13.2.0-6ubuntu1+26.1. Source: [launchpad.net/ubuntu/+source/gcc-mingw-w64](https://launchpad.net/ubuntu/+source/gcc-mingw-w64) and [ftp.gnu.org/gnu/gcc/gcc-13.2.0](https://ftp.gnu.org/gnu/gcc/gcc-13.2.0/).
+- **glslang** (BSD and others) and **SPIRV-Tools** (Apache 2.0) by Khronos.
+- **SDL2** (zlib licence): `SDL2.dll`.
