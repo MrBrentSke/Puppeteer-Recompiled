@@ -12,6 +12,8 @@ static std::string s_win_log;
 
 static bool win_bestaat(const std::string& p) { return GetFileAttributesA(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
 
+/* Nederlands als dat in Puppeteer.ini staat of als Windows Nederlands is, anders Engels. */
+static const char* win_t(const char* nl, const char* en) { const char* t = getenv("TAAL"); return (t && *t ? !strcmp(t, "nl") : PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_DUTCH) ? nl : en; }
 static void win_melding(const std::string& tekst)
 {
     fprintf(stderr, "[start] %s\n", tekst.c_str());
@@ -49,7 +51,7 @@ static LONG WINAPI win_crash(EXCEPTION_POINTERS* ep)
     for (USHORT i = 0; i < n; i++) fprintf(stderr, "  [%u] exe + 0x%llX\n", i, (unsigned long long)((uintptr_t)st[i] - (uintptr_t)m));
     fflush(NULL);
     if (!getenv("PUPPETEER_STIL"))
-        MessageBoxA(NULL, ("Puppeteer is gestopt door een fout.\n\nStuur dit bestand naar Claude:\n" + s_win_log).c_str(),
+        MessageBoxA(NULL, (std::string(win_t("Puppeteer is gestopt door een fout.\n\nWat er gebeurde, staat in dit bestand:\n", "Puppeteer stopped because of an error.\n\nThis file tells what happened:\n")) + s_win_log).c_str(),
                     "Puppeteer", MB_OK | MB_ICONERROR);
     TerminateProcess(GetCurrentProcess(), 3);
     return EXCEPTION_EXECUTE_HANDLER;
@@ -59,7 +61,7 @@ static LONG WINAPI win_crash(EXCEPTION_POINTERS* ep)
 static DWORD WINAPI win_logdraad(LPVOID) { for (;;) { Sleep(1000); fflush(stderr); fflush(stdout); } }
 
 /* Slot op het programmagebied (0x10000..0x762000: code, sprongtabellen, vaste gegevens). Het
- * spel hoort daar nooit te schrijven. Bij het testen stond er na 27 minuten nul in de sprongtabel op
+ * spel hoort daar nooit te schrijven. Bij een speler stond er na 27 minuten nul in de sprongtabel op
  * 0x432004 en liep het spel vast. Een schrijfpoging wordt nu genoteerd (wie, waar) en meteen
  * teruggedraaid: pagina open, een instructie uitvoeren, het origineel terugzetten, pagina dicht. */
 extern "C" uint8_t* vm_base;
@@ -171,7 +173,7 @@ static char* windows_start(const char* arg)
 
     /* De omgezette SPU-code gebruikt AVX2 en FMA (elke pc-processor sinds ongeveer 2013-2015). */
     if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma")) {
-        win_melding("De processor van deze pc is te oud voor Puppeteer: hij kent AVX2 en FMA niet.");
+        win_melding(win_t("De processor van deze pc is te oud voor Puppeteer: hij kent AVX2 en FMA niet.", "This PC's processor is too old for Puppeteer: it has no AVX2 and FMA."));
         return nullptr;
     }
 
@@ -184,15 +186,15 @@ static char* windows_start(const char* arg)
     for (const std::string& p : plekken)
         if (!p.empty() && win_bestaat(p + "\\USRDIR\\data\\dddd.img")) { spel = p; break; }
     if (spel.empty()) {
-        win_melding("Ik vind de spelbestanden niet.\n\nZet de map van deze port naast de map \"disc\" "
-                    "(daarin moet USRDIR\\data\\dddd.img zitten), of vul SPELMAP in in Puppeteer.ini.");
+        win_melding(win_t("Ik vind de spelbestanden niet.\n\nStart Puppeteer Launcher.exe en kies daar je spel, of vul SPELMAP in in Puppeteer.ini.",
+                          "I can't find the game files.\n\nStart Puppeteer Launcher.exe and choose your game there, or fill in SPELMAP in Puppeteer.ini."));
         return nullptr;
     }
     std::string elf;
     const std::string elfs[] = { arg ? arg : "", s_win_map + "\\EBOOT.elf", boven + "\\EBOOT.elf", spel + "\\USRDIR\\EBOOT.elf", spel + "\\..\\EBOOT.elf" };
     for (const std::string& p : elfs) if (!p.empty() && win_bestaat(p)) { elf = p; break; }
     if (elf.empty()) {
-        win_melding("Ik vind EBOOT.elf niet.\n\nDie hoort naast de map \"disc\" te staan.");
+        win_melding(win_t("Ik vind EBOOT.elf niet.\n\nZet hem in de map van Puppeteer.exe.", "I can't find EBOOT.elf.\n\nPut it in the folder of Puppeteer.exe."));
         return nullptr;
     }
     /* Alles wat het spel zelf schrijft komt in de map "opslag" naast de exe, niets in de spelmap. */

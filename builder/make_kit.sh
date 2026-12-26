@@ -19,7 +19,7 @@ for f in sorted(need): shutil.copy(os.path.join(s,f),d)
 print('lifter:',' '.join(sorted(need)))
 P
 # --- headers: what the compiler really read for the game code
-ninja -C "$B" -t deps | awk '/^CMakeFiles/{ok=($1 ~ /recompiled\/ppu_recomp_|spu_recomp\.c\.obj/)} ok&&/^    /{print $1}' | sort -u > /tmp/deps.txt
+ninja -C "$B" -t deps | awk '/^CMakeFiles/{ok=($1 ~ /recompiled\/|spu_recomp\.c\.obj/)} ok&&/^    /{print $1}' | sort -u > /tmp/deps.txt
 while read -r f; do case $f in
   $CE/*) t=ce/${f#$CE/};; $W/extra/*) t=extra/${f#$W/extra/};; $G/13-posix/include/c++/*) t=c++/${f#$G/13-posix/include/c++/};; $M/include/*) t=mingw/${f#$M/include/};; *) continue;; esac
   mkdir -p "$K/include/$(dirname "$t")"; cp "$f" "$K/include/$t"; done < /tmp/deps.txt
@@ -27,7 +27,7 @@ mkdir -p "$K/include/ce/runtime/spu" "$K/include/ce/include"
 # --- our own code and the libraries, and the order to link them in
 n=0; { echo '-m i386pep --subsystem windows -Bstatic -s --stack 268435456 --delayload=SDL2.dll --major-image-version 0 --minor-image-version 0' | tr ' ' '\n'
 for f in $M/lib/crt2.o $G/13-win32/crtbegin.o; do cp $f "$K/lib/sys/"; echo "@sys/$(basename $f)"; done
-for f in $(ninja -C "$B" -t commands MyGameRecomp.exe | tail -1 | tr ' ' '\n' | grep '\.obj$' | grep -v 'recompiled/\|spu_recomp\.c'); do t=$(basename "$f" .obj).o; cp "$B/$f" "$K/lib/own/$t"; echo "@own/$t"; done
+for f in $(ninja -C "$B" -t commands MyGameRecomp.exe | tail -1 | tr ' ' '\n' | grep '\.obj$\|app\.rc\.res$' | grep -v 'recompiled/\|spu_recomp\.c'); do t=$(basename "$f" .obj).o; cp "$B/$f" "$K/lib/own/$t"; echo "@own/$t"; done
 echo @GAME
 cp "$B/ps3recomp_sdk/libps3recomp_runtime.a" "$K/lib/own/"; echo @own/libps3recomp_runtime.a
 L=""; syslib() { for l in "$@"; do echo "-l$l"; for d in $G/13-posix $G/13-win32 $M/lib; do for e in .a .dll.a; do [ -f $d/lib$l$e ] && { cp --update=none $d/lib$l$e "$K/lib/sys/lib$l.a"; continue 3; }; done; done; echo "missing $l" >&2; exit 1; done; }

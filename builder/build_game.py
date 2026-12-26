@@ -156,7 +156,7 @@ class Build:
         o = os.path.join(s.work, 'obj'); os.makedirs(o, exist_ok=True); todo = []; cc = s.tool('clang')
         for f in glob.glob(os.path.join(s.work, 'ppu', '*.cpp')): todo.append((os.path.getsize(f) * 1.0, 'ppu', f, os.path.join(o, os.path.basename(f)[:-4] + '.o')))
         for f in glob.glob(os.path.join(s.work, 'spu', '*', 'spu_recomp.c')): todo.append((os.path.getsize(f) * 0.4, 'spu', f, os.path.join(o, os.path.basename(os.path.dirname(f)) + '.o')))
-        todo.sort(reverse=True); total = sum(t[0] for t in todo); done = [0.0]; s.objects = [t[3] for t in todo]; t0 = time.time(); new = [0.0]; fail = []
+        todo.sort(key=lambda t: (not t[2].endswith('params_recomp.cpp'), -t[0])); total = sum(t[0] for t in todo); done = [0.0]; s.objects = [t[3] for t in todo]; t0 = time.time(); new = [0.0]; fail = []
         fl = {}
         for lang in ('ppu', 'spu'):
             fl[lang] = os.path.join(s.work, lang + '.rsp'); open(fl[lang], 'w', encoding='utf-8').write('\n'.join('"%s"' % x.replace('\\', '/') for x in s.flags(lang)))
