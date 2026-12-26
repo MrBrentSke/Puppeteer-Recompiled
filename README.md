@@ -1,6 +1,8 @@
-# Puppeteer PC: unofficial native PC port
+# Puppeteer: Recompiled
 
-A work-in-progress native PC port of the 2013 PlayStation 3 game *Puppeteer*, by **MrBrenske**, built together with Claude (AI).
+*The curtain rises again, now on PC.*
+
+An unofficial, work-in-progress native PC port of the 2013 PlayStation 3 game *Puppeteer*, by **MrBrenske**, built together with Claude (AI).
 It uses static recompilation with [ps3recomp-ce](https://github.com/dysasm/ps3recomp-ce).
 
 > **This repository contains no game.** No game code, no game files, no keys and no ready-to-play download.
