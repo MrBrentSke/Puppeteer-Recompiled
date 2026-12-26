@@ -160,8 +160,10 @@ static char* windows_start(const char* arg)
     _chdir(s_win_map.c_str());
 
     if (!getenv("PUPPETEER_CONSOLE")) {
-        s_win_log = s_win_map + "\\Puppeteer-log.txt";
-        MoveFileExA(s_win_log.c_str(), (s_win_map + "\\Puppeteer-log-vorige.txt").c_str(), MOVEFILE_REPLACE_EXISTING);
+        /* onder RecompLauncher staan de logboeken in logs, want daar zoekt die ze */
+        const bool rl = getenv("RECOMPLAUNCHER") != nullptr; if (rl) CreateDirectoryA((s_win_map + "\\logs").c_str(), NULL);
+        s_win_log = s_win_map + (rl ? "\\logs\\Puppeteer.log" : "\\Puppeteer-log.txt");
+        MoveFileExA(s_win_log.c_str(), (s_win_map + (rl ? "\\logs\\Puppeteer-vorige.txt" : "\\Puppeteer-log-vorige.txt")).c_str(), MOVEFILE_REPLACE_EXISTING);
         /* stderr en stdout in hetzelfde bestand; een vensterprogramma begint zonder allebei */
         if (freopen(s_win_log.c_str(), "w", stderr) && freopen("NUL", "w", stdout)) _dup2(_fileno(stderr), _fileno(stdout));
         setvbuf(stderr, NULL, _IOFBF, 1 << 16);

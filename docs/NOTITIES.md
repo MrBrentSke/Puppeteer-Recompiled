@@ -169,6 +169,12 @@ NextRouteDisp, KutaroCollDisp, SetupList/StageList_Debug.txt, "eval script/scrap
 - Filmrecorder voor de trailer (alleen Linux): `/tmp/film` en `hulpscripts/film.py`.
 - Bij de tijgerbaas (a13_HT2_Lb) blijft het rechterdoek dicht als je de scenes ervoor overslaat met go_to_next_layer: het levelscript sluit en opent dat doek zelf (Request_close_curtain).
 
+## Twintigste versie (download 0.1.1): RecompLauncher
+- Launcher zonder venster: --prepare (bouwen, met "progress" en "wrong-input" op de uitvoer) en --play (meteen starten). Afsluitcodes 20, 21, 22.
+- g_data: het gebouwde spel, Puppeteer.ini, opslag en logs staan in RECOMPLAUNCHER_DATA of --data; zonder die twee naast de launcher, zoals eerst.
+- De download heeft Puppeteer.default.ini in plaats van Puppeteer.ini, zodat een nieuwe versie de instellingen niet overschrijft.
+- Onder RecompLauncher staat het logboek in logs/Puppeteer.log.
+
 ## Negentiende versie (download 0.1.0): het spel wordt bij de speler gemaakt
 - builder/build_game.py: van EBOOT.elf tot Puppeteer.exe. De omzetting is tekst voor tekst gelijk aan die van testversie 16 (24 PPU-bestanden bij
   --chunk-lines 100000, en alle 48 SPU-programma's). De 17 SPU-ELF's uit de EBOOT zonder extra opties; wwspm met --return-entries; jobs, WWS en het

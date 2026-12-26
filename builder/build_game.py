@@ -57,7 +57,7 @@ class Build:
         s.tools = os.path.join(s.kit, 'tools'); s.logs = os.path.join(s.work, 'log'); s.a = a
         s.jobs = a.jobs or max(1, min(os.cpu_count() or 2, int(memory_gb() / 0.6)))
         for d in (s.work, s.logs): os.makedirs(d, exist_ok=True)
-    def py(s, tool, *args): return [sys.executable, '-I', '-X', 'utf8', os.path.join(s.kit, 'run_tool.py'), os.path.join(s.tools, tool), *map(str, args)]
+    def py(s, tool, *args): return [sys.executable, '-I', '-B', '-X', 'utf8', os.path.join(s.kit, 'run_tool.py'), os.path.join(s.tools, tool), *map(str, args)]
     def check(s):
         progress(0.0, 'Checking your game')
         try: s.data = open(s.elf, 'rb').read()
@@ -185,7 +185,8 @@ class Build:
         run([s.tool('ld.lld'), '@' + p], os.path.join(s.logs, 'link.txt')); os.replace(tmp, s.out)
     def go(s):
         t0 = time.time(); s.check(); stamp = s.out + '.txt'; key = 'build %d kit %s' % (VERSION, s.kit_id())
-        if os.path.exists(s.out) and os.path.exists(stamp) and open(stamp).read() == key: progress(1, 'Already built'); return
+        if os.path.exists(s.out) and os.path.exists(stamp) and open(stamp).read() == key: shutil.rmtree(s.work, ignore_errors=True); progress(1, 'Already built'); return
+        if os.path.exists(stamp): os.remove(stamp)          # a build that is cut short must never look finished
         progress(0.01, 'Translating the game (1 of 2)'); s.once('ppu', s.lift_ppu)
         progress(0.10, 'Translating the game (2 of 2)'); s.once('spu', s.lift_spu)
         mark = os.path.join(s.work, 'obj', 'kit'); key2 = '%d %s %s' % (VERSION, s.kit_id(), s.a.chunk_lines)

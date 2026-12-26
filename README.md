@@ -19,6 +19,10 @@ your own **European** disc (BCES00935, version 1.00).
 3. Click **Build game**. Your PC builds the game from your own copy. This happens once and takes some minutes.
 4. Click **Play**.
 
+**Other launchers:** the download has a `recomplauncher.json` for [RecompLauncher](https://recomplauncher.com). The same options work anywhere:
+`"Puppeteer Launcher.exe" --prepare --game=<folder or ISO> --eboot=<EBOOT.elf> --data=<folder>` builds the game without a window, and
+`"Puppeteer Launcher.exe" --play --data=<folder>` starts it.
+
 Don't share the `Puppeteer.exe` that comes out: it holds the game's own code.
 
 *Puppeteer* is the property of Sony Interactive Entertainment. This project is not affiliated with or endorsed by Sony.

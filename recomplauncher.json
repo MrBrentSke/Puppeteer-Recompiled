@@ -1,0 +1,127 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Puppeteer: Recompiled",
+  "repo": "MrBrentSke/Puppeteer-Recompiled",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your European disc (BCES00935): the folder with PS3_GAME, or a decrypted ISO",
+      "help": "Only version 1.00 of the European disc works, without the game's update.",
+      "formats": [{ "type": "folder" }, { "type": "file", "extensions": ["iso"] }],
+      "check": { "ids": ["BCES00935"] }
+    },
+    {
+      "id": "eboot",
+      "label": "EBOOT.elf, made from your own disc",
+      "help": "In RPCS3: Utilities, Decrypt PS3 Binaries, then pick EBOOT.BIN in PS3_GAME/USRDIR.",
+      "role": "other",
+      "formats": [{ "type": "file", "extensions": ["elf"] }]
+    }
+  ],
+  "prepare": {
+    "program": ["Puppeteer Launcher.exe"],
+    "args": ["--prepare", "--game={input:game}", "--eboot={input:eboot}", "--data={data}"],
+    "label": "Building the game from your own copy",
+    "done": ["{data}/Puppeteer.exe", "{data}/Puppeteer.exe.txt"],
+    "keeps_copy": true
+  },
+  "start": {
+    "program": ["Puppeteer Launcher.exe"],
+    "args": ["--play", "--data={data}"],
+    "opens": "game"
+  },
+  "saves": ["{data}/opslag/savedata"],
+  "config": [{ "id": "main", "format": "ini", "file": [{ "path": "{data}/Puppeteer.ini" }] }],
+  "settings": [
+    {
+      "id": "resolution", "label": "Resolution", "group": "Picture",
+      "help": "What the game draws at. 720p is the PlayStation 3's own.",
+      "choices": [
+        { "label": "720p", "set": { "RESOLUTIE": "720p" } },
+        { "label": "1080p", "set": { "RESOLUTIE": "1080p" } },
+        { "label": "1440p", "set": { "RESOLUTIE": "1440p" } },
+        { "label": "4K", "set": { "RESOLUTIE": "2160p" } }
+      ],
+      "defaults": { "RESOLUTIE": "1080p" }
+    },
+    {
+      "id": "fps", "label": "Frame Rate", "group": "Picture",
+      "help": "60 adds a picture in between, so the game keeps its own speed. 30 is the PlayStation 3's own.",
+      "choices": [
+        { "label": "30", "set": { "BEELDEN": "30" } },
+        { "label": "60", "set": { "BEELDEN": "60" } }
+      ],
+      "defaults": { "BEELDEN": "60" }
+    },
+    {
+      "id": "lighting", "label": "Theatre Lighting", "group": "Picture",
+      "help": "New stage lighting made for this port. Off looks like the PlayStation 3 and is the fastest.",
+      "choices": [
+        { "label": "Off", "set": { "LICHT": "uit" } },
+        { "label": "Nice", "set": { "LICHT": "mooi" } },
+        { "label": "Ultra", "set": { "LICHT": "ultra" } }
+      ],
+      "defaults": { "LICHT": "mooi" }
+    },
+    {
+      "id": "edges", "label": "Smooth Edges", "group": "Picture",
+      "choices": [
+        { "label": "Off", "set": { "RANDEN": "uit" } },
+        { "label": "On", "set": { "RANDEN": "videokaart" } }
+      ],
+      "defaults": { "RANDEN": "videokaart" }
+    },
+    {
+      "id": "display", "label": "Display", "group": "Picture",
+      "choices": [
+        { "label": "Full screen", "set": { "RSX_DISPLAY": "borderless" } },
+        { "label": "Window", "set": { "RSX_DISPLAY": "windowed" } }
+      ],
+      "defaults": { "RSX_DISPLAY": "borderless" }
+    },
+    {
+      "id": "language", "label": "Debug Mode Language", "group": "Other",
+      "help": "The language of the added Debug Mode menu, not of the game.",
+      "choices": [
+        { "label": "English", "set": { "TAAL": "en" } },
+        { "label": "Nederlands", "set": { "TAAL": "nl" } }
+      ],
+      "defaults": { "TAAL": "en" }
+    },
+    {
+      "id": "api", "label": "Graphics API", "group": "Other", "advanced": true,
+      "help": "Try Vulkan if the picture looks wrong with Direct3D 12.",
+      "choices": [
+        { "label": "Direct3D 12", "set": { "RSX_BACKEND": "d3d12" } },
+        { "label": "Vulkan", "set": { "RSX_BACKEND": "vulkan" } }
+      ],
+      "defaults": { "RSX_BACKEND": "d3d12" }
+    }
+  ],
+  "folders": {
+    "game": [{ "path": "{data}" }],
+    "saves": [{ "path": "{data}/opslag/savedata" }],
+    "logs": [{ "path": "{data}/logs" }]
+  },
+  "actions": [
+    { "id": "saves", "label": "Open Saves Folder", "open": "saves" },
+    { "id": "logs", "label": "Open Logs Folder", "open": "logs" }
+  ],
+  "exit_codes": {
+    "20": "Your copy of the game isn't there any more. Set the game up again and choose it.",
+    "21": "The game hasn't been built yet. Set it up again.",
+    "22": "Windows didn't start the game. Your virus scanner may be blocking Puppeteer.exe."
+  },
+  "system": {
+    "windows": { "version": "10", "graphics": { "d3d12": "11_0" } },
+    "minimum": {
+      "os": "Windows 10 or 11, 64-bit",
+      "cpu": "A processor with AVX2",
+      "cpu_features": ["avx2"],
+      "gpu": "A graphics card with DirectX 12",
+      "storage": "3 GB, besides your own copy of the game"
+    },
+    "notes": "Test version. The first start builds the game on your PC, which can take from a few minutes to more than half an hour."
+  }
+}
