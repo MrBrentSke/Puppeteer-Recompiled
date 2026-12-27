@@ -449,7 +449,7 @@ static void teken_kiezen(G::Graphics& g)
         if (!g_melding.empty()) alinea(g, VET, 17, 500, y + 80, 560, g_melding, g_fout ? ROOD : CREME);
         return;
     }
-    tekst(g, TITEL, 24, 500, 250, s.klaar() ? T(L"Je spel is klaar", L"Your game is ready") : T(L"Bijna klaar", L"Almost there"), GOUD); float y = 292;
+    tekst(g, TITEL, 24, 500, 250, s.klaar() ? s.oud ? T(L"Nieuwe versie", L"New version") : T(L"Je spel is klaar", L"Your game is ready") : T(L"Bijna klaar", L"Almost there"), GOUD); float y = 292;
     auto regel = [&](bool ok, const W& t) { vink(g, 232, y + 2, ok); tekst(g, TEKST, 18, 260, y, t, ok ? CREME : ROOD, 0); y += 29; };
     regel(s.versie, s.versie ? W(T(L"Puppeteer, Europese versie", L"Puppeteer, European version")) : W(T(L"Dit is versie ", L"This is version ")) + s.titel + T(L", alleen BCES00935 werkt", L", only BCES00935 works"));
     regel(!s.ontbreekt, s.ontbreekt ? W(T(L"Er ontbreken spelbestanden: ", L"Missing game files: ")) + std::to_wstring(s.ontbreekt) : W(T(L"Alle spelbestanden zijn er", L"All game files are there")));
