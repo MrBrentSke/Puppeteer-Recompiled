@@ -89,6 +89,28 @@
       "defaults": { "RSX_DISPLAY": "borderless" }
     },
     {
+      "id": "game_language", "label": "Game Language", "group": "Other",
+      "help": "The language of the game itself. These are the languages on the European disc.",
+      "choices": [
+        { "label": "Same as Windows", "set": { "PS3_LANG": "" } },
+        { "label": "English", "set": { "PS3_LANG": "en-gb" } },
+        { "label": "Français", "set": { "PS3_LANG": "fr" } },
+        { "label": "Deutsch", "set": { "PS3_LANG": "de" } },
+        { "label": "Español", "set": { "PS3_LANG": "es" } },
+        { "label": "Italiano", "set": { "PS3_LANG": "it" } },
+        { "label": "Nederlands", "set": { "PS3_LANG": "nl" } },
+        { "label": "Português", "set": { "PS3_LANG": "pt" } },
+        { "label": "Polski", "set": { "PS3_LANG": "pl" } },
+        { "label": "Русский", "set": { "PS3_LANG": "ru" } },
+        { "label": "Dansk", "set": { "PS3_LANG": "da" } },
+        { "label": "Norsk", "set": { "PS3_LANG": "no" } },
+        { "label": "Svenska", "set": { "PS3_LANG": "sv" } },
+        { "label": "Suomi", "set": { "PS3_LANG": "fi" } },
+        { "label": "Türkçe", "set": { "PS3_LANG": "tr" } }
+      ],
+      "defaults": { "PS3_LANG": "" }
+    },
+    {
       "id": "language", "label": "Debug Mode Language", "group": "Other",
       "help": "The language of the added Debug Mode menu, not of the game.",
       "choices": [

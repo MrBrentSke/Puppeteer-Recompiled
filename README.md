@@ -44,6 +44,7 @@ in the launcher, and post the `version-info.txt` it makes in an [issue](../../is
 
 - The game runs from the first act to the credits in an automated walk through every scene. Normal play is still being tested.
 - 720p up to 4K, and 60 frames per second (the game logic stays at 30, the GPU makes the in-between frames)
+- All 14 languages of the European disc: pick one in the launcher
 - Theatre lighting: light beams from the game's own lamps, soft shadows, bounce light and glow
 - Keyboard, mouse and controller, all remappable
 - Faster loading

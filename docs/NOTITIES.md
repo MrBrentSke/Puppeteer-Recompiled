@@ -175,6 +175,8 @@ NextRouteDisp, KutaroCollDisp, SetupList/StageList_Debug.txt, "eval script/scrap
 - 7z lezen: C-code van 7-Zip (launcher/7z, publiek domein). RPCS3 pakt in met `7z a -m0=LZMA2 -mx9`, dus LZMA2 met BCJ2.
 - Proef zonder internet: bouw.sh met -DRPCS3_BRON en -DRPCS3_BEGIN naar een eigen server. De echte download is alleen op een gewone pc te proberen.
 - Ontbreekt Visual C++ van Microsoft, dan mislukt RPCS3: de launcher zegt dat en geeft de link.
+- Taal van het spel kiezen in de launcher en RecompLauncher (vraag 1 op GitHub): PS3_LANG in Puppeteer.ini, leeg = taal van Windows. De map op de schijf is
+  het taalnummer van de PS3 plus 1 (05 = Duits, 19 = Engels). Het bouwpakket is gelijk gebleven: wie bijwerkt, hoeft het spel niet opnieuw te maken.
 - 0.1.2 is nooit uitgebracht; alles daarvan zit in 0.1.3.
 
 ## Eenentwintigste versie (download 0.1.2): alleen nog een ISO of map kiezen

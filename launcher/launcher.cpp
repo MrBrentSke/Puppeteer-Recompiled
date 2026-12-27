@@ -313,10 +313,11 @@ struct Keuze { const char* w; const wchar_t *nl, *en; };
 struct Instel { const char* naam; const wchar_t *nl, *en; int vast; std::vector<Keuze> k; int nu = 0; };
 static std::vector<Instel> g_ins = {
     { "RESOLUTIE", L"Resolutie", L"Resolution", 1, { { "720p", L"720p (PS3)", L"720p (PS3)" }, { "1080p", L"1080p", L"1080p" }, { "1440p", L"1440p", L"1440p" }, { "2160p", L"4K", L"4K" } } },
-    { "BEELDEN", L"Beelden per seconde", L"Frame rate", 1, { { "30", L"30 (PS3)", L"30 (PS3)" }, { "60", L"60", L"60" } } },
+    { "BEELDEN", L"Beelden/seconde", L"Frame rate", 1, { { "30", L"30 (PS3)", L"30 (PS3)" }, { "60", L"60", L"60" } } },
     { "LICHT", L"Theaterlicht", L"Theatre lighting", 1, { { "uit", L"Uit", L"Off" }, { "mooi", L"Mooi", L"Nice" }, { "ultra", L"Ultra", L"Ultra" } } },
     { "RSX_DISPLAY", L"Scherm", L"Display", 0, { { "borderless", L"Volledig", L"Full screen" }, { "windowed", L"Venster", L"Window" } } },
-    { "TAAL", L"Taal / Language", L"Taal / Language", 1, { { "en", L"English", L"English" }, { "nl", L"Nederlands", L"Nederlands" } } },
+    { "TAAL", L"Menutaal", L"Menu language", 1, { { "en", L"English", L"English" }, { "nl", L"Nederlands", L"Nederlands" } } },
+    { "PS3_LANG", L"Taal van het spel", L"Game language", 0, { { "", L"Windows", L"Windows" }, { "en-gb", L"English", L"English" }, { "fr", L"Fran\u00e7ais", L"Fran\u00e7ais" }, { "de", L"Deutsch", L"Deutsch" }, { "es", L"Espa\u00f1ol", L"Espa\u00f1ol" }, { "it", L"Italiano", L"Italiano" }, { "nl", L"Nederlands", L"Nederlands" }, { "pt", L"Portugu\u00eas", L"Portugu\u00eas" }, { "pl", L"Polski", L"Polski" }, { "ru", L"\u0420\u0443\u0441\u0441\u043a\u0438\u0439", L"\u0420\u0443\u0441\u0441\u043a\u0438\u0439" }, { "da", L"Dansk", L"Dansk" }, { "no", L"Norsk", L"Norsk" }, { "sv", L"Svenska", L"Svenska" }, { "fi", L"Suomi", L"Suomi" }, { "tr", L"T\u00fcrk\u00e7e", L"T\u00fcrk\u00e7e" } } },      /* de talen op de Europese schijf */
 };
 static void lees_ins()
 {
@@ -415,10 +416,10 @@ static void teken_hoofd(G::Graphics& g)
     knop(g, 500, 286, 300, 74, T(L"SPELEN", L"PLAY"), 34, speel, true);
     if (!g_melding.empty()) { tekst(g, VET, 18, 500, 374, g_melding, g_fout ? ROOD : CREME); if (g_gecrasht) link(g, 500, 400, T(L"Logboek tonen", L"Show log file"), [] { ShellExecuteW(0, L"open", L"explorer.exe", (L"/select,\"" + g_data + (GetEnvironmentVariableW(L"RECOMPLAUNCHER", 0, 0) ? L"\\logs\\Puppeteer.log\"" : L"\\Puppeteer-log.txt\"")).c_str(), 0, SW_SHOWNORMAL); }); }
     G::GraphicsPath p; rond(p, 128, 440, 744, 78, 10); G::SolidBrush b(G::Color(176, 16, 5, 12)); g.FillPath(&b, &p); G::Pen pn(G::Color(0x90C79A55), 1); g.DrawPath(&pn, &p);
-    for (int i = 0; i < 5; i++) {
-        const float mx = 202 + i * 149.f; auto& s = g_ins[i]; const int v = vlak(mx - 72, 446, 144, 66, [i] { zet(i, 1); }, [i](int d) { zet(i, d); }); const bool a = aan(v);
-        if (a) { G::GraphicsPath q; rond(q, mx - 72, 446, 144, 66, 7); G::SolidBrush h(G::Color(60, 240, 205, 132)); g.FillPath(&h, &q); }
-        tekst(g, TEKST, 15, mx, 454, T(s.nl, s.en), a ? CREME : DOF); tekst(g, VET, 18, mx, 480, T(s.k[s.nu].nl, s.k[s.nu].en), GOUD); pil(g, mx - 64, 492, -1, a ? 0xFFFFE9B8 : 0xFF9C8266); pil(g, mx + 64, 492, 1, a ? 0xFFFFE9B8 : 0xFF9C8266);
+    for (int i = 0; i < 6; i++) {
+        const float mx = 192.5f + i * 123.f; auto& s = g_ins[i]; const int v = vlak(mx - 60, 446, 120, 66, [i] { zet(i, 1); }, [i](int d) { zet(i, d); }); const bool a = aan(v);
+        if (a) { G::GraphicsPath q; rond(q, mx - 60, 446, 120, 66, 7); G::SolidBrush h(G::Color(60, 240, 205, 132)); g.FillPath(&h, &q); }
+        tekst(g, TEKST, 15, mx, 454, T(s.nl, s.en), a ? CREME : DOF); { const W w = T(s.k[s.nu].nl, s.k[s.nu].en); const float z = breed(g, VET, 18, w) > 92 ? 15.f : 18.f; tekst(g, VET, z, mx, 489 - z / 2, w, GOUD); } pil(g, mx - 54, 492, -1, a ? 0xFFFFE9B8 : 0xFF9C8266); pil(g, mx + 54, 492, 1, a ? 0xFFFFE9B8 : 0xFF9C8266);
     }
     link(g, 500, 532, T(L"Ander spel kiezen", L"Choose another game"), [] { g_melding.clear(); g_scherm = KIEZEN; });
 }
