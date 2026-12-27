@@ -41,6 +41,7 @@
 #include "port_extension.h"   /* optional build extensions (PORT_EXTENSIONS) */
 
 #include <atomic>
+#include <cmath>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -206,6 +207,18 @@ static void present_guest_frame(void)
 /* Zoveel keer sneller loopt de klok (debugmode.cpp: logo's bij de start, dicht gordijn bij het laden). */
 volatile float g_klok_turbo = 1.0f;
 
+extern "C" void cellGcm_request_tick(void);
+extern "C" int cellGcm_tick_undelivered(void);
+/* The game counts beats: "picture shown" makes its label 1, the next beat 0, and only then the next picture is drawn. Two
+ * beats marked right after each other would reach it as one, so the second waits until the first has been read. */
+static void beat_read(void) { const double t = rsx_present_clock() + 0.003; while (cellGcm_tick_undelivered() && rsx_present_clock() < t) SwitchToThread(); }
+/* KLOK_LOG=1: how many beats every picture took, once every 300 pictures */
+static void klok_tel(double duur, double period)
+{
+    static const int aan = getenv("KLOK_LOG") ? 1 : 0; static unsigned h[6], n; if (!aan) return;
+    const int b = (int)(duur / period + 0.5); h[b < 0 ? 0 : b > 5 ? 5 : b]++;
+    if (++n % 300 == 0) { fprintf(stderr, "[klok] pictures by beats: 1:%u 2:%u 3:%u 4:%u more:%u\n", h[1], h[2], h[3], h[4], h[5]); memset(h, 0, sizeof h); }
+}
 static DWORD WINAPI frame_clock(LPVOID)
 {
     const char* title = getenv("PS3_TITLE");
@@ -218,13 +231,18 @@ static DWORD WINAPI frame_clock(LPVOID)
     unsigned  last_flip = 0;
     /* The beat runs on the performance counter: GetTickCount64 moves in steps of
      * 15.6 ms on Windows, which made every so many beats come a step late.
-     * A frame that takes longer than its two periods is let through when it is
-     * done (FLIP_LATE=0: on the next beat, as the console does); the beats go on
-     * from there. */
+     *
+     * A picture takes two beats, never less. `shown` is the beat that let the
+     * last one go (label 0) and `half` says that the one after it has been
+     * reported (label 1). The console reports a picture on a beat only, which
+     * leaves the RSX one beat to draw in; here a picture that comes in the
+     * second beat is reported when it is done, and one that takes longer than
+     * both is let go at once, and the beats go on from there. FLIP_LATE=0:
+     * on the beats only, as the console does. */
     const char* hz = getenv("VBLANK_HZ");   /* proef */
     const double gewoon = 1.0 / (hz ? atof(hz) : 59.94);
     double period = gewoon;
-    double next_tick = rsx_present_clock(), last_done = 0;
+    double next_tick = rsx_present_clock(), shown = next_tick, let_go = next_tick; bool half = false;
     const char* late_env = getenv("FLIP_LATE");
     const bool late_ok = !late_env || *late_env != '0';
 
@@ -235,16 +253,24 @@ static DWORD WINAPI frame_clock(LPVOID)
          * the same 4 ms. GCM_FIFO_KICK=0 restores the plain sleep. */
         period = gewoon / (double)g_klok_turbo;
         double now = rsx_present_clock();
-        const double left = next_tick - now;
-        cellGcm_fifo_kick_wait(left > 0.004 ? 4 : left > 0.001 ? (unsigned)(left * 1000.0) : 1);
+        double until = next_tick;
+        if (late_ok && !half && cellGcm_flip_executed_waiting()) until = fmin(until, fmax(now, shown + period));
+        const double left = until - now;
+        if (left > 0) cellGcm_fifo_kick_wait(left > 0.004 ? 4 : left > 0.001 ? (unsigned)(left * 1000.0) : 1);
         now = rsx_present_clock();
-        if (late_ok && now < next_tick && next_tick - now < period * 0.94 && now - last_done > period * 2.0 && cellGcm_flip_executed_waiting()) next_tick = now;
+        if (late_ok && !half && now < next_tick && now - shown >= period && cellGcm_flip_executed_waiting()) {
+            cellGcm_request_tick(); half = true;
+            if (now - shown >= period * 2.0) { beat_read(); next_tick = now; }
+        }
 
         int fired = 0;
         while (now >= next_tick && fired < 240) {
-            if (cellGcm_flip_executed_waiting()) last_done = now;
-            cellGcmTickVBlank();
-            cellGcmTickFlip();
+            if (fired) beat_read();
+            /* One call for the beat and the shown picture: marked one after the other, a guest thread that looked in
+             * between saw the beat without the picture and waited a whole beat more (one picture in ten or twenty). */
+            const bool done = cellGcm_flip_executed_waiting() != 0;
+            cellGcm_request_tick();
+            if (half) { half = false; shown = next_tick; const double t = rsx_present_clock(); klok_tel(t - let_go, period); let_go = t; } else if (done) half = true;
             /* Present a pending flip BEFORE draining any further. The flip
              * fires at a get==put frame boundary on the guest thread, so the
              * batch held right now is exactly the completed frame; presenting

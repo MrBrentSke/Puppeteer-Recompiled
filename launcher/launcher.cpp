@@ -70,7 +70,7 @@ static bool ini_schrijf(const char* naam, const std::string& w)
 
 /* ---- het spel zoeken en nakijken ---- */
 static const char* const EBOOT_SHA = "97c16981a0f5e123c10e424bbea3c1b301adcba0c649008e3685e9270287b4bf";      /* BCES00935 v01.00 */
-struct Spel { W map, elf, bin, titel; int ontbreekt = 0; bool gevonden = false, versie = false, elf_goed = false, exe = false, kit = false, oud = false; bool klaar() const { return gevonden && versie && !ontbreekt && elf_goed && exe; } };
+struct Spel { W map, elf, bin, titel; int ontbreekt = 0; bool gevonden = false, versie = false, elf_goed = false, exe = false, kit = false, oud = false, snel = false; bool klaar() const { return gevonden && versie && !ontbreekt && elf_goed && exe; } };
 static Spel g_spel;
 static W ansi_naar_w(const std::string& s) { W w(s.size() + 1, 0); const int n = MultiByteToWideChar(CP_ACP, 0, s.data(), (int)s.size(), &w[0], (int)w.size()); w.resize(n); return w; }
 static bool w_naar_ansi(const W& w, std::string& uit)
@@ -112,7 +112,9 @@ static void zoek_spel()                                    /* zelfde volgorde al
     }
     /* Puppeteer.exe wordt hier gemaakt uit het eigen spel (map kit). Het .txt-bestand ernaast zegt met welk bouwpakket. */
     s.kit = is_er(g_map + L"\\kit\\build_game.py") && is_er(g_map + L"\\kit\\python\\python.exe"); s.exe = is_er(g_data + L"\\Puppeteer.exe"); std::string stempel, kit;
-    if (s.exe && s.kit && lees_alles(g_data + L"\\Puppeteer.exe.txt", stempel) && lees_alles(g_map + L"\\kit\\kit.txt", kit)) { const std::string k = kaal(kit); s.oud = k.size() > 7 && stempel.find(k) == std::string::npos; }
+    if (s.exe && s.kit && lees_alles(g_data + L"\\Puppeteer.exe.txt", stempel) && lees_alles(g_map + L"\\kit\\kit.txt", kit)) { const std::string k = kaal(kit); s.oud = k.size() > 7 && stempel.find(k) == std::string::npos;
+        /* de vorige keer bewaarde stukken passen nog: bijwerken is dan een kwestie van tellen */
+        std::string code, deel; if (s.oud && lees_alles(g_map + L"\\kit\\code.txt", code) && lees_alles(g_data + L"\\parts\\parts.json", deel)) s.snel = kaal(code).size() > 7 && deel.find("\"" + kaal(code) + " ") != std::string::npos; }
     g_spel = s;
 }
 static W zoek_onder(const W& m, int diep)                  /* de gekozen map mag ook erboven liggen */
@@ -299,6 +301,8 @@ static void bouw_af()
 static void voor_start()
 {
     if (!GetEnvironmentVariableW(L"RSX_HITCH_LOG", 0, 0)) SetEnvironmentVariableW(L"RSX_HITCH_LOG", L"50"); if (!GetEnvironmentVariableW(L"RSX_GPU_TIME", 0, 0)) SetEnvironmentVariableW(L"RSX_GPU_TIME", L"1");      /* voor het logboek: haperingen en de tijd van de videokaart */
+    /* een spel van voor 0.1.5 liet soms een beeld een tik te laat door; zo doet het dat veel minder tot de speler bijwerkt */
+    if (g_spel.oud && !GetEnvironmentVariableW(L"PS3RECOMP_GCM_FLIP_PACING", 0, 0)) SetEnvironmentVariableW(L"PS3RECOMP_GCM_FLIP_PACING", L"adaptive"); else if (!g_spel.oud) SetEnvironmentVariableW(L"PS3RECOMP_GCM_FLIP_PACING", 0);
     const W py = g_map + L"\\kit\\python\\python.exe", m = g_map + L"\\effects", uit = g_data + L"\\shaders"; std::string wil, is; if (!is_er(py) || g_spel.map.empty() || !lees_alles(m + L"\\version.txt", wil)) return;
     if (lees_alles(uit + L"\\effects.txt", is) && kaal(is) == kaal(wil) && is_er(uit + L"\\guest_programs.bin")) return;
     W c = L"\"" + py + L"\" -I -B -X utf8 \"" + m + L"\\make_effects.py\" --data \"" + g_spel.map + L"\\USRDIR\\data\" --elf \"" + (g_spel.elf.empty() ? g_data + L"\\EBOOT.elf" : g_spel.elf) + L"\" --out \"" + uit + L"\"";
@@ -453,6 +457,7 @@ static void teken_kiezen(G::Graphics& g)
     const bool kan = s.gevonden && s.versie && !s.ontbreekt && s.elf_goed && s.kit, moet = kan && (!s.exe || s.oud);
     if (s.exe || !s.kit || !kan) regel(s.exe && !s.oud, !s.exe ? s.kit ? T(L"Het spel is nog niet gemaakt", L"The game has not been built yet") : T(L"De map \"kit\" ontbreekt: pak de hele download opnieuw uit", L"The \"kit\" folder is missing: unpack the whole download again") : s.oud ? T(L"Er is een nieuwe versie: maak het spel opnieuw", L"There is a new version: build the game again") : T(L"Het spel staat klaar", L"The game is ready"));
     if (moet) { if (!s.oud) { y += 2; alinea(g, TEKST, 16, 500, y, 580, T(L"Nu maakt je pc het spel uit je eigen kopie. Dat gebeurt een keer.", L"Now your PC builds the game from your own copy. This happens once."), DOF); }
+        else if (g_melding.empty()) alinea(g, TEKST, 16, 500, y + 2, 580, s.snel ? T(L"Bijwerken duurt nog geen minuut.", L"Updating takes less than a minute.") : T(L"Dit duurt even lang als de eerste keer. Je saves blijven staan.", L"This takes as long as the first time. Your saves stay."), DOF);
         if (!g_melding.empty()) alinea(g, VET, 15, 500, y + (s.oud ? 0 : 24), 590, g_melding, g_fout ? ROOD : CREME);
         knop(g, 500, 462, 300, 58, s.oud ? T(L"BIJWERKEN", L"UPDATE") : T(L"SPEL MAKEN", L"BUILD GAME"), 25, bouw, true);
         if (s.oud) link(g, 500, 546, T(L"Nu niet, gewoon spelen", L"Not now, just play"), [] { g_melding.clear(); g_scherm = HOOFD; }); else link(g, 500, 546, T(L"Andere map kiezen", L"Choose another folder"), kies_map);

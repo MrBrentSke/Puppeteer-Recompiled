@@ -6,6 +6,7 @@ namespace licht {
 extern volatile int stand;                       /* 0 uit, 1 mooi, 2 ultra */
 extern volatile int level;                       /* loopt er een level? in de menu's blijft alles zoals het was */
 void start();
+void vooraf(const rsx_draw_backend* B, uint32_t fmt);   /* maakt de shaders alvast, op de achtergrond */
 void teken(const rsx_dbg_draw* d);               /* bij elke tekening: de lampen onthouden */
 void lens(float tx, float ty);                   /* halve kijkhoek van de camera (tangens) */
 uint32_t doe(const rsx_draw_backend* B, uint32_t surf, uint32_t w, uint32_t h, uint32_t fmt);   /* geeft het nieuwe beeld, of surf */

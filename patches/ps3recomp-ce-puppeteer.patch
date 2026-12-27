@@ -548,10 +548,10 @@ index 86bf5d0..d5bcc80 100644
          static unsigned n = 0;
          if (n < 24 || (rc == 0 && n < 200)) { n++;
 diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
-index 107848c..f4b31c9 100644
+index 107848c..1c6b244 100644
 --- a/libs/video/cellGcmSys.c
 +++ b/libs/video/cellGcmSys.c
-@@ -192,6 +192,27 @@ static volatile int s_flip_direct_pending = 0;
+@@ -192,6 +192,30 @@ static volatile int s_flip_direct_pending = 0;
   * second to build its next frame here, then queues the flip, and a beat in
   * between that reported a flip made it take the new one for done. It then
   * rebuilt the command segment the walker was still waiting in. */
@@ -576,10 +576,13 @@ index 107848c..f4b31c9 100644
 +    return s_fifo_flips_reached != s_fifo_flips_completed || s_flip_direct_pending;
 +}
 +
++/* A beat has been marked that no guest thread has picked up yet. */
++int cellGcm_tick_undelivered(void);
++
  static int gcm_flip_executed_take(void)
  {
      const u32 r = s_fifo_flips_reached;
-@@ -1074,7 +1095,7 @@ static void gcm_flip_adaptive_poll(void)
+@@ -1074,7 +1098,7 @@ static void gcm_flip_adaptive_poll(void)
      const u64 now = s_flip_clock();
      FLIP_LOCK();
      const int due = !s_flip_done_any || now - s_flip_done_ns >= GCM_FLIP_PERIOD_NS;
@@ -588,7 +591,7 @@ index 107848c..f4b31c9 100644
      if (complete) { s_flip_tick_seq = s_flip_req_seq; s_flip_done_ns = now; s_flip_done_any = 1; }
      FLIP_UNLOCK();
      if (!complete) return;
-@@ -1267,6 +1288,9 @@ void ppu_gcm_pump(void)
+@@ -1267,6 +1291,9 @@ void ppu_gcm_pump(void)
                 if ((calls % 20000) == 0)
                     fprintf(stderr, "[gcm-pump] calls=%u vblank=%u flip=%u vcount=%u%c",
                             calls, nv, nf, s_vblank_count, 10); } }
@@ -598,7 +601,7 @@ index 107848c..f4b31c9 100644
      if ((p & 1) && s_vblank_handler_opd && g_ps3_guest_caller) {
          ydkj_restore_handler_opd(s_vblank_handler_opd, s_vblank_handler_code);
          g_ps3_guest_caller(s_vblank_handler_opd, (uint64_t)s_vblank_count,
-@@ -1281,7 +1305,7 @@ void ppu_gcm_pump(void)
+@@ -1281,7 +1308,7 @@ void ppu_gcm_pump(void)
           * the flip handler, and hung with get == put on exactly that. Leave
           * the newer flip WAITING for the next tick. */
          FLIP_LOCK();
@@ -607,7 +610,16 @@ index 107848c..f4b31c9 100644
              s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
          FLIP_UNLOCK();
          if (s_flip_handler_opd && g_ps3_guest_caller) {
-@@ -1332,7 +1356,7 @@ void cellGcmTickFlip(void)
+@@ -1311,6 +1338,8 @@ void ppu_gcm_pump(void)
+     GCM_PUMP_LEAVE();
+ }
+ 
++int cellGcm_tick_undelivered(void) { return GCM_PENDING_PEEK(); }
++
+ /* Back-compat: the old direct entry points now just mark a tick pending (so any
+  * caller other than the ticker still works) -- delivery stays on the main thread. */
+ void cellGcmTickVBlank(void) { s_vblank_count++; GCM_PENDING_SET(1); }
+@@ -1332,7 +1361,7 @@ void cellGcmTickFlip(void)
      /* Same rule as cellGcm_request_tick: a flip still ahead of the drain has
       * not happened yet. */
      FLIP_LOCK();
@@ -616,7 +628,7 @@ index 107848c..f4b31c9 100644
      if (waiting) { s_flip_tick_seq = s_flip_req_seq; s_last_flip_time = ps3_system_time_us(); }
      FLIP_UNLOCK();
      if (waiting) GCM_PENDING_SET(2);
-@@ -1667,6 +1691,22 @@ static void nv3089_blit(void)
+@@ -1667,6 +1696,22 @@ static void nv3089_blit(void)
          if (!rok && s_nv3089.in_uv <= 0x00100010u && !s_nv3089.out_pt)
              rsx_live_draw_note_resolve(sl, s_nv3089.in_off, dl, s_gcm2d.dst_offset);
      }
@@ -639,7 +651,7 @@ index 107848c..f4b31c9 100644
      /* Only the 32-bit colour formats are handled; anything else would need a
       * per-format converter and is better skipped loudly than written wrong. */
      u32 f = s_nv3089.fmt & 0xFF;
-@@ -2591,6 +2631,7 @@ void cellGcm_ref_on_poll(void)
+@@ -2591,6 +2636,7 @@ void cellGcm_ref_on_poll(void)
          SetEvent(s_gcm_kick_ev);       /* dry: ask the present thread to walk */
  }
  
@@ -647,7 +659,7 @@ index 107848c..f4b31c9 100644
  static uint64_t s_ft_sema_t0;          /* PS3_FTRACE: when the walker began waiting on the current acquire */
  
  /* RSX_WALKER_PROF=<file>: an in-process sampling profile of the FIFO walker
-@@ -3655,6 +3696,9 @@ static void gcm_rsx_process_fifo_unlocked(void)
+@@ -3655,6 +3701,9 @@ static void gcm_rsx_process_fifo_unlocked(void)
                        if (recdbg && PS3_LOG_FIRST(sn, 12))
                          fprintf(stderr, "[SEMA] m=0x%02X v=0x%08X off=0x%X\n", m, v, s_sema_offset); }
                      /* PS3_FTRACE: an acquire this walker sat on is satisfied now. */
@@ -657,7 +669,7 @@ index 107848c..f4b31c9 100644
                      if (m == 0x68u && s_ft_sema_t0 && vm_read32(la) == v) {
                          ps3_ft_span(PS3_FT_SEMA, 0, s_sema_offset, v, s_ft_sema_t0, ps3_ft_now());
                          s_ft_sema_t0 = 0;
-@@ -3694,18 +3738,18 @@ static void gcm_rsx_process_fifo_unlocked(void)
+@@ -3694,18 +3743,18 @@ static void gcm_rsx_process_fifo_unlocked(void)
                   * <ms> on the same acquire it is consumed and said so. inFAMOUS 2
                   * acquires a label its SPU lighting writes each frame: waiting
                   * here is what orders the RSX's sampling after that write. */
@@ -681,7 +693,7 @@ index 107848c..f4b31c9 100644
              }
          }
                  }
-@@ -4329,13 +4373,20 @@ void cellGcm_fifo_recycle(u32 ctx_ea)
+@@ -4329,13 +4378,20 @@ void cellGcm_fifo_recycle(u32 ctx_ea)
      {
          const unsigned long long t_start = ps3_ms_now();
          unsigned long long t_progress = t_start, t_log = t_start;
@@ -703,7 +715,7 @@ index 107848c..f4b31c9 100644
              if (s_recdbg && now - t_log >= 1000) {
                  t_log = now;
                  fprintf(stderr, "[REC~] %llu ms: walker get=%08X put=%08X back_jumps=%u\n",
-@@ -4526,7 +4577,7 @@ static s32 gcm_flip_request(u32 bufferId, int in_fifo)
+@@ -4526,7 +4582,7 @@ static s32 gcm_flip_request(u32 bufferId, int in_fifo)
      /* Flip requested but not yet shown: a subsequent cellGcmSetWaitFlip blocks
       * until the present thread's cellGcmTickFlip marks it done (vsync). */
      FLIP_LOCK();
@@ -713,7 +725,7 @@ index 107848c..f4b31c9 100644
      FLIP_UNLOCK();
      /* cellGcmGetLastFlipTime is stamped where the flip completes (the vblank
 diff --git a/libs/video/rsx_d3d12_engine.c b/libs/video/rsx_d3d12_engine.c
-index 5b91511..25aa619 100644
+index 5b91511..8e27c5b 100644
 --- a/libs/video/rsx_d3d12_engine.c
 +++ b/libs/video/rsx_d3d12_engine.c
 @@ -73,10 +73,10 @@
@@ -865,7 +877,25 @@ index 5b91511..25aa619 100644
          if (hl > 0.0) { QueryPerformanceFrequency(&pqf); QueryPerformanceCounter(&pq0); }
          /* The frame's work is with the GPU; it is shown when its turn comes
           * (rsx_present_pace.h). Paced, the wait and the present are the
-@@ -6803,6 +6825,7 @@ static void eng_release_device(void)
+@@ -6396,9 +6418,14 @@ static void eng_submit(u32 present_surface, int wait)
+          * A frame submits more than once (the query fence, RSX_SUBMIT_EVERY),
+          * and f - ENG_INFLIGHT, which was the last frame's present at two
+          * submits a frame, became a fence of this very frame. */
+-        { static u64 prev[ENG_INFLIGHT - 1]; static u32 n;
+-          const u64 old = prev[n % (ENG_INFLIGHT - 1)];
+-          prev[n++ % (ENG_INFLIGHT - 1)] = f;
++        /* A host that shows a generated frame before each of its own presents
++         * twice a frame: the present before this one is then this same frame's,
++         * and waiting for it kept the walker until the GPU had finished the
++         * frame just given to it. So twice as many there. */
++        { static u64 prev[4]; static u32 n;
++          const u32 back = rsx_present_pair_on() ? ENG_INFLIGHT * 2 - 1 : ENG_INFLIGHT - 1;
++          const u64 old = n >= back ? prev[(n - back) & 3] : 0;
++          prev[n++ & 3] = f;
+           if (old) fence_wait(old); }
+         if (hl > 0.0) {
+             QueryPerformanceCounter(&pq2);
+@@ -6803,6 +6830,7 @@ static void eng_release_device(void)
  
  int rsx_d3d12_engine_init(u32 width, u32 height, const char* title)
  {

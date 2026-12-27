@@ -1,4 +1,4 @@
-PUPPETEER: RECOMPILED  -  test version 0.1.4
+PUPPETEER: RECOMPILED  -  test version 0.1.5
 Unofficial fan project by MrBrenske. Nederlands staat onderaan.
 
 THERE IS NO GAME IN THIS DOWNLOAD
@@ -25,6 +25,11 @@ CONTROLS
 Plug in a controller (Xbox, PlayStation 4 or 5, and most others), or use mouse and keyboard. Pause, Debug Mode, Controls
 shows all keys and lets you change them.
 
+UPDATING
+Unpack the new download over the old folder (choose "Replace") and start the launcher. Your saves and settings stay. When it
+shows UPDATE, click it. Going to 0.1.5 takes as long as the first build; after that most updates take less than a minute,
+because the parts that were built are kept (the folder "parts", about 120 MB).
+
 PROBLEMS?
 Puppeteer-build-log.txt tells what went wrong while building, Puppeteer-log.txt what happened while playing.
 Never share Puppeteer.exe or your game files: the game's own code is in them.
@@ -40,4 +45,5 @@ In deze download zit geen spel. Je hebt je eigen kopie nodig van de Europese PS3
    RPCS3 (rpcs3.net) opent hem. Staat dat niet op je pc, dan haalt de launcher het op bij de makers als jij ja zegt.
 3. Klik op SPEL MAKEN. Je pc maakt het spel dan uit je eigen kopie. Dat gebeurt een keer en duurt een tijdje.
 4. Klik op SPELEN.
+Bijwerken: pak de nieuwe download uit over de oude map (Vervangen) en klik in de launcher op BIJWERKEN. Je saves blijven staan.
 Deel Puppeteer.exe en je spelbestanden nooit: daar zit code van het spel zelf in.

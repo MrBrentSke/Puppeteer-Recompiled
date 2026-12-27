@@ -17,7 +17,7 @@ You need Windows 10 or 11 (64-bit), a processor with AVX2, a DirectX 12 graphics
 2. Start **Puppeteer Launcher.exe** and choose your game: an ISO, or the folder with `PS3_GAME`. That's all it needs.
    The code on a PS3 disc is encrypted. The free program [RPCS3](https://rpcs3.net) opens it, in the background: the launcher uses the RPCS3 on your PC,
    or, when you say yes, gets the newest one from [its makers' GitHub](https://github.com/RPCS3/rpcs3-binaries-win/releases), checks it, and removes it again afterwards.
-3. Click **Build game**. Your PC builds the game from your own copy. This happens once and takes some minutes.
+3. Click **Build game**. Your PC builds the game from your own copy. This happens once and takes some minutes; later updates usually take less than a minute.
 4. Click **Play**.
 
 **Other launchers:** the download has a `recomplauncher.json` for [RecompLauncher](https://recomplauncher.com). The same options work anywhere:
@@ -48,6 +48,7 @@ in the launcher, and post the `version-info.txt` it makes in an [issue](../../is
 - Theatre lighting: light beams from the game's own lamps, soft shadows, bounce light and glow
 - Keyboard, mouse and controller, all remappable
 - Faster loading, and every effect ready before you see it: the launcher collects the game's 323 small drawing programs from your own disc, so the picture doesn't stutter at scene changes
+- Steady frame timing: every picture stays on screen for the same time, as on the console, and the extra pictures of the 60 fps mode never hold the game up
 - A launcher that takes your ISO or folder, opens and checks it, builds the game from it and changes the settings (English and Dutch)
 - Debug Mode in the pause menu: free camera, cheats, model viewer, texture viewer (English and Dutch)
 

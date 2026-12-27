@@ -49,5 +49,7 @@ find . -name __pycache__ -prune -exec rm -rf {} +; find DLLs -type f ! -name '_c
 cp LICENSE.txt "$K/licenses/Python.txt"; cp "$L/LICENSE.TXT" "$K/licenses/LLVM-mingw.txt" 2>/dev/null || cp "$L"/LICENSE* "$K/licenses/"; cp "$CE/LICENSE" "$K/licenses/ps3recomp-ce.txt"
 cp /usr/share/doc/mingw-w64-common/copyright "$K/licenses/mingw-w64.txt"; cp /usr/share/doc/gcc-mingw-w64-base/copyright "$K/licenses/libstdc++ and libgcc.txt" 2>/dev/null || cp /usr/share/doc/g*mingw-w64*/copyright "$K/licenses/libstdc++ and libgcc.txt"
 cp "$HERE"/licenses/*.txt "$K/licenses/"
+# code.txt: what the compiled game depends on. The same code.txt in a newer kit: the player's PC only links again.
+cd "$K"; { find tools include python clang -type f | sort | xargs -d '\n' sha256sum; sha256sum params.py run_tool.py; } | sha256sum | cut -c1-16 > code.txt
 cd "$K"; find . -type f ! -name kit.txt ! -path './licenses/*' | sort | xargs -d '\n' sha256sum | sha256sum | cut -c1-16 > kit.txt
 du -sh "$K" "$K"/*; cat kit.txt

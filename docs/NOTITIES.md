@@ -169,6 +169,17 @@ NextRouteDisp, KutaroCollDisp, SetupList/StageList_Debug.txt, "eval script/scrap
 - Filmrecorder voor de trailer (alleen Linux): `/tmp/film` en `hulpscripts/film.py`.
 - Bij de tijgerbaas (a13_HT2_Lb) blijft het rechterdoek dicht als je de scenes ervoor overslaat met go_to_next_layer: het levelscript sluit en opent dat doek zelf (Request_close_curtain).
 
+## Vierentwintigste versie (download 0.1.5): vaste tikken, geen wachten op het eigen beeld
+- Speler: "hapert bij snelle overgangen". Logboek van 0.1.4 (GTX 1650): 24 tot 28 beelden/s, videokaart maar half bezig, honderden beelden van precies 50 ms (3 tikken i.p.v. 2).
+- Fout 1: frame_clock riep cellGcmTickVBlank en daarna cellGcmTickFlip. Leest een draad van het spel daartussen, dan ziet hij de tik zonder "beeld getoond" en wacht hij een
+  tik extra. Nagespeeld met VBLANK_HZ=8 en 20 us ertussen: 3 tot 10% van de beelden. Nu een oproep (cellGcm_request_tick); 0 tot 2 op de 300. Meten: KLOK_LOG=1.
+- Fout 2: met tussenbeelden (60) zijn er twee presents per beeld en telde ENG_INFLIGHT in presents: na elk beeld wachtte de tekenaar op de videokaart voor datzelfde beeld
+  (722 keer 17 ms in het logboek). In pair-stand nu vier presents.
+- Een beeld dat pas in de tweede tik klaar is wordt meteen gemeld; dat gaf eerst ook 3 tikken. De tikhandler van het spel (0x3F50B0) telt niets, dus een extra tik maakt het spel niet sneller.
+- De zeven shaders van het theaterlicht worden bij het eerste getoonde beeld op een eigen draad gemaakt (het eerste levelbeeld duurde 437 ms).
+- build_game.py bewaart de vertaalde stukken (parts, 120 MB) met kit/code.txt: verandert alleen onze eigen code, dan is bijwerken alleen nog koppelen. Vanaf 0.1.5; naar 0.1.5 moet alles nog een keer.
+- Slaat een speler het bijwerken over, dan zet de launcher PS3RECOMP_GCM_FLIP_PACING=adaptive voor het oude spel (haalt fout 1 grotendeels weg).
+
 ## Drieentwintigste versie (download 0.1.4): geen haperingen meer door nieuwe effecten
 - Spelers misten de map shaders (guest_programs.bin is spelcode). Elk nieuw effect kostte dan 8 ms wachten per beeld en een voorwerp dat even wegbleef:
   153 keer tot in a12 (Wine, Vulkan), met de lijst 7, en die 7 staan er nu ook in (441 pijplijnen, 323 programma's).

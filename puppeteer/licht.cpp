@@ -12,7 +12,13 @@
 #include <map>
 #include <regex>
 #include <string>
+#include <thread>
 #include <vector>
+#ifdef _WIN32
+extern "C" __thread int g_rsx_pipe_warm;   /* rsx_draw_engine.c: ook de staat voor een doel op vaste maat */
+#else
+static __thread int g_rsx_pipe_warm;
+#endif
 namespace licht {
 volatile int stand = 1, level = 0;
 namespace {
@@ -50,22 +56,27 @@ const char* const BRON[P_AANTAL] = { S_AO, S_VEEG, S_BUNDEL, S_KLEIN, S_GROOT, S
 const char* const NAAM[P_AANTAL] = { "ao", "veeg", "bundel", "klein", "groot", "samen", "spiegel" };
 uint32_t g_p[P_AANTAL]; bool g_kapot, g_zeg = true;
 std::string lees(const std::string& n) { std::string s; if (FILE* f = fopen(n.c_str(), "rb")) { char b[4096]; size_t k; while ((k = fread(b, 1, sizeof b, f)) > 0) s.append(b, k); fclose(f); } return s; }
+/* De shaders worden bij het eerste getoonde beeld al gemaakt, op een eigen draad: bij het eerste beeld van een level kostte
+ * dat een halve seconde. */
+std::thread g_vooraf; uint32_t g_samen_fmt;
 bool klaar(const rsx_draw_backend* B, uint32_t w, uint32_t h, uint32_t fmt)
 {
+    if (g_vooraf.joinable()) g_vooraf.join();
     const char* e = getenv("RSX_SCALE"); const float sc = e && atof(e) > 0 ? (float)atof(e) : 1;
     bool nieuw = !g_p[P_SAMEN];
 #ifndef _WIN32
     if (FILE* f = fopen("/tmp/licht/nieuw", "r")) { fclose(f); remove("/tmp/licht/nieuw"); nieuw = true; g_zeg = true; }
 #endif
-    if (nieuw || D.fmt != fmt) {
+    if (nieuw || g_samen_fmt != fmt) {
         auto bron = [](const char* n, const char* vast) {
 #ifndef _WIN32
             const std::string q = lees(std::string("/tmp/licht/") + n + ".hlsl"); if (!q.empty()) return q;     /* proberen zonder opnieuw te bouwen */
 #endif
             (void)n; return std::string(vast); };
         const std::string kop = bron("kop", S_KOP);
-        for (int i = 0; i < P_AANTAL; i++) { const std::string s = kop + bron(NAAM[i], BRON[i]); const uint32_t p = beeld::maak_pijp(B, s.c_str(), i == P_SAMEN ? fmt : RSX_BE_FMT_R16G16B16A16F); fprintf(stderr, "[licht] %s -> %u\n", NAAM[i], p); if (p) g_p[i] = p; }
+        for (int i = 0; i < P_AANTAL; i++) { if (!nieuw && i != P_SAMEN) continue; const std::string s = kop + bron(NAAM[i], BRON[i]); const uint32_t p = beeld::maak_pijp(B, s.c_str(), i == P_SAMEN ? fmt : RSX_BE_FMT_R16G16B16A16F); fprintf(stderr, "[licht] %s -> %u\n", NAAM[i], p); if (p) g_p[i] = p; }
         for (uint32_t p : g_p) if (!p) { g_kapot = true; return false; }
+        g_samen_fmt = fmt;
     }
     if (D.uit && D.w == w && D.h == h && D.fmt == fmt && D.schaal == sc && D.deler == g_deler) return true;
     auto weg = [&](uint32_t& x) { if (x) B->color_target_release(B->user, x); x = 0; };
@@ -80,6 +91,17 @@ bool klaar(const rsx_draw_backend* B, uint32_t w, uint32_t h, uint32_t fmt)
 }
 }
 void lens(float tx, float ty) { g_tx = tx; g_ty = ty; }
+void vooraf(const rsx_draw_backend* B, uint32_t fmt)
+{
+    static bool gedaan; if (gedaan || !stand) return; gedaan = true;
+    g_vooraf = std::thread([B, fmt] {
+        g_rsx_pipe_warm = 1; const auto t = std::chrono::steady_clock::now(); uint32_t p[P_AANTAL];
+        for (int i = 0; i < P_AANTAL; i++) if (!(p[i] = beeld::maak_pijp(B, (std::string(S_KOP) + BRON[i]).c_str(), i == P_SAMEN ? fmt : RSX_BE_FMT_R16G16B16A16F))) return;
+        memcpy(g_p, p, sizeof p); g_samen_fmt = fmt;
+        fprintf(stderr, "[licht] shaders klaar in %.0f ms (vooraf, formaat %u)\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(), fmt);
+    });
+    atexit([] { if (g_vooraf.joinable()) g_vooraf.detach(); });
+}
 void start() { g_rsx_dbg_keep_src = 1; }     /* ook als het uit staat: de knop werkt dan meteen */
 void teken(const rsx_dbg_draw* d)
 {

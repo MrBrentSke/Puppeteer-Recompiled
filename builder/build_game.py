@@ -9,10 +9,12 @@ The kit (see make_kit.sh) holds the lifter, a compiler and our own code, already
  3. compile what came out
  4. link it with our own code
 Prints "progress <0..1> <text>" lines (the launcher and RecompLauncher read those) and exits with 0 when it worked.
-A build that was stopped goes on where it was."""
+A build that was stopped goes on where it was.
+What was compiled is kept (parts, about 120 MB): when a new version changes only our own code, steps 2 and 3 are skipped
+and the update takes seconds (--no-parts: keep nothing)."""
 import argparse, collections, concurrent.futures as cf, ctypes, glob, hashlib, json, os, shutil, struct, subprocess, sys, threading, time
 
-VERSION = 1                       # raise this when a new kit has to make a new Puppeteer.exe
+VERSION = 1                       # raise this when a new kit has to translate or compile the game again
 SHA256 = '97c16981a0f5e123c10e424bbea3c1b301adcba0c649008e3685e9270287b4bf'     # BCES00935 v01.00, EBOOT.elf
 CODE_END, STUBS_END = 0x5E653C, 0x5E44FC                                        # end of the code, start of the firmware stubs
 HOOKS = (0x20670, 0x46C560, 0x48C37C, 0x24030, 0x4742D0, 0x97B30, 0x3821BC, 0x43E20, 0x5BBA24, 0x5E3C1C)
@@ -54,7 +56,7 @@ def memory_gb():
 class Build:
     def __init__(s, a):
         s.kit, s.work, s.out, s.elf = (os.path.abspath(x) for x in (a.kit, a.work, a.out, a.elf))
-        s.tools = os.path.join(s.kit, 'tools'); s.logs = os.path.join(s.work, 'log'); s.a = a
+        s.keep = os.path.join(os.path.dirname(s.out), 'parts'); s.tools = os.path.join(s.kit, 'tools'); s.logs = os.path.join(s.work, 'log'); s.a = a
         s.jobs = a.jobs or max(1, min(os.cpu_count() or 2, int(memory_gb() / 0.6)))
         for d in (s.work, s.logs): os.makedirs(d, exist_ok=True)
     def py(s, tool, *args): return [sys.executable, '-I', '-B', '-X', 'utf8', os.path.join(s.kit, 'run_tool.py'), os.path.join(s.tools, tool), *map(str, args)]
@@ -69,11 +71,31 @@ class Build:
         if free < 3: raise Stop('Not enough disk space: 3 GB is needed, %.1f GB is free.' % free)
     def once(s, name, fn):
         """skip a step that a build that was stopped had finished already"""
-        mark = os.path.join(s.work, name + '.done'); key = '%d %s' % (VERSION, s.kit_id())
+        mark = os.path.join(s.work, name + '.done'); key = s.code_id()
         if os.path.exists(mark) and open(mark).read() == key: return
         fn(); open(mark, 'w').write(key)
     def kit_id(s):
         p = os.path.join(s.kit, 'kit.txt'); return open(p).read().strip() if os.path.exists(p) else '-'
+    def code_id(s):
+        """what the compiled game depends on: the lifter, the headers, the compiler, and how this script uses them"""
+        p = os.path.join(s.kit, 'code.txt'); return (open(p).read().strip() if os.path.exists(p) else s.kit_id()) + ' %d %s %s' % (VERSION, s.a.chunk_lines, s.a.spu_opts)
+    def parts(s):
+        """the objects an earlier build kept, when they are all there and still fit this kit"""
+        try: m = json.load(open(os.path.join(s.keep, 'parts.json')))
+        except (OSError, ValueError): return None
+        if not isinstance(m, dict) or m.get('code') != s.code_id() or not m.get('files'): return None
+        r = []
+        for n, size in m['files'].items():
+            p = os.path.join(s.keep, os.path.basename(n))
+            if not os.path.exists(p) or os.path.getsize(p) != size: return None
+            r.append(p)
+        return r
+    def keep_parts(s):
+        try:
+            shutil.rmtree(s.keep, ignore_errors=True); os.makedirs(s.keep, exist_ok=True); m = {}
+            for p in s.objects: n = os.path.basename(p); os.replace(p, os.path.join(s.keep, n)); m[n] = os.path.getsize(os.path.join(s.keep, n))
+            json.dump({'code': s.code_id(), 'files': m}, open(os.path.join(s.keep, 'parts.json'), 'w'))
+        except OSError as e: print('the parts could not be kept: %s' % e, flush=True); shutil.rmtree(s.keep, ignore_errors=True)
     # ------------------------------------------------------------------ PowerPC
     def lift_ppu(s):
         d = os.path.join(s.work, 'ppu'); shutil.rmtree(d, ignore_errors=True); os.makedirs(d); t = os.path.join(s.work, 'info'); os.makedirs(t, exist_ok=True)
@@ -187,19 +209,24 @@ class Build:
         t0 = time.time(); s.check(); stamp = s.out + '.txt'; key = 'build %d kit %s' % (VERSION, s.kit_id())
         if os.path.exists(s.out) and os.path.exists(stamp) and open(stamp).read() == key: shutil.rmtree(s.work, ignore_errors=True); progress(1, 'Already built'); return
         if os.path.exists(stamp): os.remove(stamp)          # a build that is cut short must never look finished
+        s.objects = s.parts()
+        if s.objects:
+            s.link(); open(stamp, 'w').write(key); shutil.rmtree(s.work, ignore_errors=True)
+            progress(1, 'Ready to play'); print('updated in %.0f seconds' % (time.time() - t0), flush=True); return
         progress(0.01, 'Translating the game (1 of 2)'); s.once('ppu', s.lift_ppu)
         progress(0.10, 'Translating the game (2 of 2)'); s.once('spu', s.lift_spu)
-        mark = os.path.join(s.work, 'obj', 'kit'); key2 = '%d %s %s' % (VERSION, s.kit_id(), s.a.chunk_lines)
+        mark = os.path.join(s.work, 'obj', 'kit'); key2 = s.code_id()
         if not os.path.exists(mark) or open(mark).read() != key2:
             shutil.rmtree(os.path.dirname(mark), ignore_errors=True); os.makedirs(os.path.dirname(mark)); open(mark, 'w').write(key2)
         s.compile(); s.link(); open(stamp, 'w').write(key)
+        if not s.a.no_parts and not s.a.keep: s.keep_parts()
         if not s.a.keep: shutil.rmtree(s.work, ignore_errors=True)
         progress(1, 'Ready to play'); print('built in %.1f minutes with %d at a time' % ((time.time() - t0) / 60, s.jobs), flush=True)
 
 def main():
     here = os.path.dirname(os.path.abspath(__file__)); p = argparse.ArgumentParser(description='Builds Puppeteer.exe from your own EBOOT.elf')
     p.add_argument('--elf', required=True); p.add_argument('--out', required=True); p.add_argument('--kit', default=here); p.add_argument('--work', default=None)
-    p.add_argument('--jobs', type=int, default=0); p.add_argument('--chunk-lines', type=int, default=30000); p.add_argument('--keep', action='store_true'); p.add_argument('--spu-opts', default='')
+    p.add_argument('--jobs', type=int, default=0); p.add_argument('--chunk-lines', type=int, default=30000); p.add_argument('--keep', action='store_true'); p.add_argument('--no-parts', action='store_true'); p.add_argument('--spu-opts', default='')
     p.add_argument('--only-lift', action='store_true'); a = p.parse_args(); a.work = a.work or os.path.join(os.path.dirname(os.path.abspath(a.out)), 'build')
     try:
         b = Build(a)

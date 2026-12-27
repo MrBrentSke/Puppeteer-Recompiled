@@ -346,7 +346,7 @@ void ini_schrijf(const std::vector<std::pair<std::string, std::string>>& w)
 /* Net voor het spel een beeld toont: eerst het tussenbeeld, het echte beeld volgt een halve beeldtijd later. */
 void voor_tonen(const rsx_draw_backend* B, uint32_t surf, uint32_t w, uint32_t h, uint32_t fmt)
 {
-    texpak::beeld();
+    texpak::beeld(); licht::vooraf(B, fmt);
 #ifndef _WIN32
     { static bool eerst; if (!eerst) { eerst = true; texpak::begin(); } }
     proef(B, surf, w, h, fmt);
