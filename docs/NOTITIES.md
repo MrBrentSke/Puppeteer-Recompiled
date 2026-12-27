@@ -169,6 +169,10 @@ NextRouteDisp, KutaroCollDisp, SetupList/StageList_Debug.txt, "eval script/scrap
 - Filmrecorder voor de trailer (alleen Linux): `/tmp/film` en `hulpscripts/film.py`.
 - Bij de tijgerbaas (a13_HT2_Lb) blijft het rechterdoek dicht als je de scenes ervoor overslaat met go_to_next_layer: het levelscript sluit en opent dat doek zelf (Request_close_curtain).
 
+## Vijfentwintigste versie (download 0.1.6): toetsen die Steam van de controller maakt
+- GitHub issue 2: kruisje springt en opent ook het menu. Vermoeden: Steam's Desktop Layout maakt van kruisje/A een Enter, en Enter is bij ons Start. Nog niet bevestigd door de speler.
+- puppeteer/pad_echo.h: een toets of muisknop die binnen 80 ms van een nieuwe controllerknop komt, telt niet mee tot hij los is. Alleen als er de laatste 30 s een controller gebruikt is wacht een toets 60 ms.
+
 ## Vierentwintigste versie (download 0.1.5): vaste tikken, geen wachten op het eigen beeld
 - Speler: "hapert bij snelle overgangen". Logboek van 0.1.4 (GTX 1650): 24 tot 28 beelden/s, videokaart maar half bezig, honderden beelden van precies 50 ms (3 tikken i.p.v. 2).
 - Fout 1: frame_clock riep cellGcmTickVBlank en daarna cellGcmTickFlip. Leest een draad van het spel daartussen, dan ziet hij de tik zonder "beeld getoond" en wacht hij een

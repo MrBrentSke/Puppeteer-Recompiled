@@ -6,6 +6,7 @@
 #include "invoer.h"
 #include "beeld.h"
 #include "taal.h"
+#include "pad_echo.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -119,6 +120,7 @@ void vul(int soort) { for (int a = 0; a < ACTIES; a++) for (int s = 0; s < 2; s+
 
 /* ---- wat het toetsenbord en de muis nu doen ---- */
 struct Vast { uint16_t bits; uint8_t stick; bool neer; } g_vast[ACTIES][2]; bool g_esc, g_back, g_entermenu; uint16_t g_escbit;
+PadEcho g_echo;   /* toetsen die Steam van de controller maakt */
 int g_wieltik, g_wielkant; double g_wieltot;
 
 void muis_stick(bool level, u8& rx, u8& ry)
@@ -162,7 +164,7 @@ int hier_input(void*, int focus, CellPadHostInput* uit)
     std::lock_guard<std::recursive_mutex> l(g_mx);
     for (int a = 0; a < ACTIES; a++) for (int s = 0; s < 2; s++) {
         const int vk = g_toets[a][s]; Vast& v = g_vast[a][s]; const bool wiel = vk == W_OP || vk == W_NEER, muis = vk == M_L || vk == M_R || vk == M_M || vk == 5 || vk == 6;
-        const bool neer = vk && (wiel ? g_wieltik && g_wielkant == vk : muis && !muis_aan ? false : toets(vk));
+        const bool neer = vk && (wiel ? g_wieltik && g_wielkant == vk : muis && !muis_aan ? false : g_echo.toets(vk, toets(vk), t));
         if (neer && !v.neer) {
             v.bits = A[a].knop; v.stick = (uint8_t)A[a].stick;
             if (!level) {
@@ -172,8 +174,8 @@ int hier_input(void*, int focus, CellPadHostInput* uit)
         }
         v.neer = neer; if (neer) { b |= v.bits; as[v.stick] = 1; iets = true; }
     }
-    { const bool e = toets(T_ESC); if (e && !g_esc) g_escbit = level ? START : ROND; g_esc = e; if (e) { b |= g_escbit; iets = true; } }
-    { const bool e = toets(T_BACK); if (e && !level) { b |= ROND; iets = true; } }
+    { const bool e = g_echo.toets(T_ESC, toets(T_ESC), t); if (e && !g_esc) g_escbit = level ? START : ROND; g_esc = e; if (e) { b |= g_escbit; iets = true; } }
+    { const bool e = g_echo.toets(T_BACK, toets(T_BACK), t); if (e && !level) { b |= ROND; iets = true; } }
     uit->buttons = b; uit->l2 = b & L2 ? 255 : 0; uit->r2 = b & R2 ? 255 : 0;
     if (as[1] != as[2]) uit->lx = as[1] ? 0 : 255; if (as[3] != as[4]) uit->ly = as[3] ? 0 : 255;
     muis_stick(level, uit->rx, uit->ry);
@@ -183,7 +185,7 @@ int hier_input(void*, int focus, CellPadHostInput* uit)
 }
 u16 hier_knoppen(u16 b, u8* l2, u8* r2)
 {
-    const uint32_t neu = b & ~g_rauw.exchange(b);
+    const uint32_t neu = b & ~g_rauw.exchange(b); g_echo.pad(b, *l2, *r2, nu());
     if (g_vangk >= 0) {
         if (g_los) { if (!b) g_los = false; }
         else for (int q = 0; q < KNOPPEN; q++) if (neu & K[q].bit) {

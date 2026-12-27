@@ -1,4 +1,4 @@
-PUPPETEER: RECOMPILED  -  test version 0.1.5
+PUPPETEER: RECOMPILED  -  test version 0.1.6
 Unofficial fan project by MrBrenske. Nederlands staat onderaan.
 
 THERE IS NO GAME IN THIS DOWNLOAD
@@ -27,10 +27,12 @@ shows all keys and lets you change them.
 
 UPDATING
 Unpack the new download over the old folder (choose "Replace") and start the launcher. Your saves and settings stay. When it
-shows UPDATE, click it. Going to 0.1.5 takes as long as the first build; after that most updates take less than a minute,
+shows UPDATE, click it. Most updates take less than a minute (from 0.1.4 or older: as long as the first build),
 because the parts that were built are kept (the folder "parts", about 120 MB).
 
 PROBLEMS?
+The menu opens when you press a controller button: Steam also turns your controller into a keyboard. Version 0.1.6 ignores that.
+If it still happens: Steam > Settings > Controller > Desktop Layout > Edit > gear icon > Disable Steam Input.
 Puppeteer-build-log.txt tells what went wrong while building, Puppeteer-log.txt what happened while playing.
 Never share Puppeteer.exe or your game files: the game's own code is in them.
 
