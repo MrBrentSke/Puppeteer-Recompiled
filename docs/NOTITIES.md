@@ -169,6 +169,14 @@ NextRouteDisp, KutaroCollDisp, SetupList/StageList_Debug.txt, "eval script/scrap
 - Filmrecorder voor de trailer (alleen Linux): `/tmp/film` en `hulpscripts/film.py`.
 - Bij de tijgerbaas (a13_HT2_Lb) blijft het rechterdoek dicht als je de scenes ervoor overslaat met go_to_next_layer: het levelscript sluit en opent dat doek zelf (Request_close_curtain).
 
+## Tweeentwintigste versie (download 0.1.3): RPCS3 vanzelf ophalen
+- launcher/rpcs3.h: vindt de launcher geen bruikbare RPCS3, dan haalt hij (na een klik, of met --get-rpcs3) de nieuwste uitgave van RPCS3/rpcs3-binaries-win via
+  api.github.com, controleert de sha256 van de makers, pakt alleen rpcs3.exe en de dll's uit in rpcs3-tijdelijk, zet EBOOT.BIN om en ruimt alles op.
+- 7z lezen: C-code van 7-Zip (launcher/7z, publiek domein). RPCS3 pakt in met `7z a -m0=LZMA2 -mx9`, dus LZMA2 met BCJ2.
+- Proef zonder internet: bouw.sh met -DRPCS3_BRON en -DRPCS3_BEGIN naar een eigen server. De echte download is alleen op een gewone pc te proberen.
+- Ontbreekt Visual C++ van Microsoft, dan mislukt RPCS3: de launcher zegt dat en geeft de link.
+- 0.1.2 is nooit uitgebracht; alles daarvan zit in 0.1.3.
+
 ## Eenentwintigste versie (download 0.1.2): alleen nog een ISO of map kiezen
 - launcher/elf.h: zoekt RPCS3 (naast het spel, bureaublad, documenten, downloads, Program Files, EmuDeck, schijven tot drie mappen diep; nieuwste eerst) en
   laat die EBOOT.BIN omzetten met `rpcs3.exe --decrypt`, zonder venster en zonder firmware. Er wordt met een kopie in eboot-tijdelijk gewerkt.

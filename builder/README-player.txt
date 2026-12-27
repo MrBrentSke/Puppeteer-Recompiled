@@ -1,4 +1,4 @@
-PUPPETEER: RECOMPILED  -  test version 0.1.2
+PUPPETEER: RECOMPILED  -  test version 0.1.3
 Unofficial fan project by MrBrenske. Nederlands staat onderaan.
 
 THERE IS NO GAME IN THIS DOWNLOAD
@@ -10,8 +10,8 @@ WHAT YOU NEED
 - about 3 GB of free disk space, plus the game itself
 - a copy of your own disc: an ISO, or a folder with PS3_GAME. An encrypted ISO works too if its key file is next to it
   (same name, but .dkey or .key)
-- RPCS3 (free, rpcs3.net) unpacked somewhere on your PC. The launcher uses it to open the encrypted code of your disc.
-  You don't need to set it up
+- internet for a moment, if RPCS3 isn't on your PC: the launcher asks to get this free program (rpcs3.net) from its makers.
+  It opens the encrypted code of your disc, and is removed again afterwards
 
 HOW TO PLAY
 1. Unpack this whole download into a normal folder, such as Documents. Not in Program Files.
@@ -36,8 +36,8 @@ Our own code is under the MIT licence (LICENSE.txt). The other parts are in kit\
 NEDERLANDS
 In deze download zit geen spel. Je hebt je eigen kopie nodig van de Europese PS3-schijf (BCES00935, versie 1.00).
 1. Pak alles uit in een gewone map, bijvoorbeeld in Documenten.
-2. Start "Puppeteer Launcher.exe" en kies je ISO of de map van je spel. RPCS3 (gratis, rpcs3.net) moet ergens op je pc staan:
-   de launcher vindt het zelf en opent daarmee de versleutelde code van je schijf.
+2. Start "Puppeteer Launcher.exe" en kies je ISO of de map van je spel. De code op je schijf is versleuteld: het gratis programma
+   RPCS3 (rpcs3.net) opent hem. Staat dat niet op je pc, dan haalt de launcher het op bij de makers als jij ja zegt.
 3. Klik op SPEL MAKEN. Je pc maakt het spel dan uit je eigen kopie. Dat gebeurt een keer en duurt een tijdje.
 4. Klik op SPELEN.
 Deel Puppeteer.exe en je spelbestanden nooit: daar zit code van het spel zelf in.

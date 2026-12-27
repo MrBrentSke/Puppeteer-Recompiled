@@ -10,17 +10,18 @@ It uses static recompilation with [ps3recomp-ce](https://github.com/dysasm/ps3re
 
 ## How to play
 
-You need Windows 10 or 11 (64-bit), a processor with AVX2, a DirectX 12 graphics card, 3 GB of free space, a copy of your own
-**European** disc (BCES00935, version 1.00), and [RPCS3](https://rpcs3.net/download) somewhere on your PC.
+You need Windows 10 or 11 (64-bit), a processor with AVX2, a DirectX 12 graphics card, 3 GB of free space, and a copy of your own
+**European** disc (BCES00935, version 1.00).
 
 1. Download `Puppeteer-Recompiled-…-Windows-x64.zip` from **[Releases](../../releases)** and unpack it in a normal folder, such as Documents.
-2. Start **Puppeteer Launcher.exe** and choose your game: an ISO, or the folder with `PS3_GAME`. That's all it asks. The launcher finds RPCS3 by itself
-   and has it open the encrypted code of your disc, without a window. You don't need to set RPCS3 up, and no firmware either.
+2. Start **Puppeteer Launcher.exe** and choose your game: an ISO, or the folder with `PS3_GAME`. That's all it needs.
+   The code on a PS3 disc is encrypted. The free program [RPCS3](https://rpcs3.net) opens it, in the background: the launcher uses the RPCS3 on your PC,
+   or, when you say yes, gets the newest one from [its makers' GitHub](https://github.com/RPCS3/rpcs3-binaries-win/releases), checks it, and removes it again afterwards.
 3. Click **Build game**. Your PC builds the game from your own copy. This happens once and takes some minutes.
 4. Click **Play**.
 
 **Other launchers:** the download has a `recomplauncher.json` for [RecompLauncher](https://recomplauncher.com). The same options work anywhere:
-`"Puppeteer Launcher.exe" --prepare --game=<folder or ISO> --data=<folder>` builds the game without a window, and
+`"Puppeteer Launcher.exe" --prepare --game=<folder or ISO> [--get-rpcs3] --data=<folder>` builds the game without a window, and
 `"Puppeteer Launcher.exe" --play --data=<folder>` starts it.
 
 Don't share the `Puppeteer.exe` that comes out: it holds the game's own code.

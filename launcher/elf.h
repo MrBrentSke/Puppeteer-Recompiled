@@ -65,10 +65,10 @@ inline Fout een(const W& exe, const W& bin, const W& werk, std::atomic<bool>& st
     }
     SetErrorMode(oud); CloseHandle(taak); if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul); DeleteFileW(b.c_str()); return r;
 }
-inline Fout omzetten(const W& keus, const std::vector<W>& bij, const W& bin, const W& werk, std::atomic<bool>& stop)
+inline Fout omzetten(const W& keus, const std::vector<W>& bij, const W& bin, const W& werk, std::atomic<bool>& stop, bool eigen = false)
 {
     std::vector<W> v; if (!keus.empty()) v.push_back(keus); else v = zoek(bij, stop); if (stop) return GESTOPT; if (v.empty()) return GEEN_RPCS3;
     v.erase(std::remove_if(v.begin(), v.end(), [](const W& e) { return !kan(e); }), v.end()); if (v.empty()) return TE_OUD;
-    if (draait()) return STAAT_OPEN; Fout r = MISLUKT; for (size_t i = 0; i < v.size() && i < 4 && r == MISLUKT; i++) r = een(v[i], bin, werk, stop); return r;
+    if (!eigen && draait()) return STAAT_OPEN; Fout r = MISLUKT; for (size_t i = 0; i < v.size() && i < 4 && r == MISLUKT; i++) r = een(v[i], bin, werk, stop); return r;
 }
 }

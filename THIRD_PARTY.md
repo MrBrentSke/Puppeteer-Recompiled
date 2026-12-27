@@ -27,6 +27,10 @@
 - **stb_image** (public domain / MIT): `puppeteer/stb_image.h`, licence text at the end of the file.
 - **Cinzel** and **Jost** fonts (SIL Open Font License 1.1): `puppeteer/OFL-Cinzel.txt`, `puppeteer/OFL-Jost.txt`.
 
+- **7-Zip's 7z reader** (Igor Pavlov, public domain): `launcher/7z`, unchanged, from https://github.com/ip7z/7zip.
+- **RPCS3** (GPL-2.0, https://github.com/RPCS3/rpcs3) is not part of this project or its downloads. When the player says yes, the launcher gets the makers' own
+  build from https://github.com/RPCS3/rpcs3-binaries-win and runs it once, as a separate program, to open the code of the player's own disc.
+
 ## Extra parts in the download (Releases)
 
 The download has a `kit` folder with the tools that build the game on your own PC. The licence texts are in `kit/licenses`.

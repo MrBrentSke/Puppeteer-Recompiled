@@ -7,14 +7,14 @@
     {
       "id": "game",
       "label": "Your European disc (BCES00935): an ISO, or the folder with PS3_GAME",
-      "help": "Only version 1.00 of the European disc works, without the game's update. You also need RPCS3 on your PC: it opens the disc's encrypted code by itself. Encrypted ISO? Put its .dkey or .key file next to it.",
+      "help": "Only version 1.00 of the European disc works, without the game's update. Encrypted ISO? Put its .dkey or .key file next to it.",
       "formats": [{ "type": "folder" }, { "type": "file", "extensions": ["iso"] }],
       "check": { "ids": ["BCES00935"] }
     },
     {
       "id": "eboot",
-      "label": "rpcs3.exe, only if it isn't found by itself",
-      "help": "RPCS3 (free, from rpcs3.net) is found by itself in the usual places. An EBOOT.elf you already made works here too.",
+      "label": "Your own rpcs3.exe, only if you want to choose it",
+      "help": "You can leave this empty: RPCS3 is found or downloaded by itself. An EBOOT.elf you already made works here too.",
       "role": "other",
       "optional": true,
       "formats": [{ "type": "file", "extensions": ["exe", "elf"] }]
@@ -24,6 +24,13 @@
     "program": ["Puppeteer Launcher.exe"],
     "args": ["--prepare", "--game={input:game}", "--eboot={input:eboot}", "--data={data}"],
     "label": "Building the game from your own copy",
+    "options": [
+      {
+        "id": "get_rpcs3", "label": "Get RPCS3 for me if it's needed",
+        "note": "Downloads the free program RPCS3 from its makers' GitHub to open your disc's code, then removes it again.",
+        "args": ["--get-rpcs3"]
+      }
+    ],
     "done": ["{data}/Puppeteer.exe", "{data}/Puppeteer.exe.txt"],
     "keeps_copy": true
   },
