@@ -1,4 +1,4 @@
-PUPPETEER: RECOMPILED  -  test version 0.1.1
+PUPPETEER: RECOMPILED  -  test version 0.1.2
 Unofficial fan project by MrBrenske. Nederlands staat onderaan.
 
 THERE IS NO GAME IN THIS DOWNLOAD
@@ -8,12 +8,14 @@ Other versions don't work yet.
 WHAT YOU NEED
 - Windows 10 or 11 (64-bit), a processor with AVX2 (most PCs since 2014) and a graphics card with DirectX 12
 - about 3 GB of free disk space, plus the game itself
-- a decrypted copy of your own disc: a folder with PS3_GAME, or a decrypted ISO
-- EBOOT.elf, which you make from that copy with RPCS3: Utilities, Decrypt PS3 Binaries, then pick EBOOT.BIN in PS3_GAME\USRDIR
+- a copy of your own disc: an ISO, or a folder with PS3_GAME. An encrypted ISO works too if its key file is next to it
+  (same name, but .dkey or .key)
+- RPCS3 (free, rpcs3.net) unpacked somewhere on your PC. The launcher uses it to open the encrypted code of your disc.
+  You don't need to set it up
 
 HOW TO PLAY
 1. Unpack this whole download into a normal folder, such as Documents. Not in Program Files.
-2. Start "Puppeteer Launcher.exe" and choose your game.
+2. Start "Puppeteer Launcher.exe" and choose your ISO or folder. The rest is automatic.
 3. Click BUILD GAME. Your PC now builds the game from your own copy. This happens once. It takes some minutes, longer on
    an older PC. You can stop it: next time it continues where it was.
 4. Click PLAY.
@@ -34,8 +36,8 @@ Our own code is under the MIT licence (LICENSE.txt). The other parts are in kit\
 NEDERLANDS
 In deze download zit geen spel. Je hebt je eigen kopie nodig van de Europese PS3-schijf (BCES00935, versie 1.00).
 1. Pak alles uit in een gewone map, bijvoorbeeld in Documenten.
-2. Start "Puppeteer Launcher.exe" en kies je spel. EBOOT.elf maak je met RPCS3: Utilities, Decrypt PS3 Binaries, en kies
-   daar EBOOT.BIN uit PS3_GAME\USRDIR.
+2. Start "Puppeteer Launcher.exe" en kies je ISO of de map van je spel. RPCS3 (gratis, rpcs3.net) moet ergens op je pc staan:
+   de launcher vindt het zelf en opent daarmee de versleutelde code van je schijf.
 3. Klik op SPEL MAKEN. Je pc maakt het spel dan uit je eigen kopie. Dat gebeurt een keer en duurt een tijdje.
 4. Klik op SPELEN.
 Deel Puppeteer.exe en je spelbestanden nooit: daar zit code van het spel zelf in.

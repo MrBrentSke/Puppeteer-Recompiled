@@ -10,20 +10,32 @@ It uses static recompilation with [ps3recomp-ce](https://github.com/dysasm/ps3re
 
 ## How to play
 
-You need Windows 10 or 11 (64-bit), a processor with AVX2, a DirectX 12 graphics card, 3 GB of free space, and a decrypted copy of
-your own **European** disc (BCES00935, version 1.00).
+You need Windows 10 or 11 (64-bit), a processor with AVX2, a DirectX 12 graphics card, 3 GB of free space, a copy of your own
+**European** disc (BCES00935, version 1.00), and [RPCS3](https://rpcs3.net/download) somewhere on your PC.
 
 1. Download `Puppeteer-Recompiled-…-Windows-x64.zip` from **[Releases](../../releases)** and unpack it in a normal folder, such as Documents.
-2. Start **Puppeteer Launcher.exe** and choose your game (a folder with `PS3_GAME`, or a decrypted ISO). It also asks for `EBOOT.elf`:
-   make that with RPCS3 (Utilities, Decrypt PS3 Binaries) from `EBOOT.BIN` in `PS3_GAME/USRDIR`.
+2. Start **Puppeteer Launcher.exe** and choose your game: an ISO, or the folder with `PS3_GAME`. That's all it asks. The launcher finds RPCS3 by itself
+   and has it open the encrypted code of your disc, without a window. You don't need to set RPCS3 up, and no firmware either.
 3. Click **Build game**. Your PC builds the game from your own copy. This happens once and takes some minutes.
 4. Click **Play**.
 
 **Other launchers:** the download has a `recomplauncher.json` for [RecompLauncher](https://recomplauncher.com). The same options work anywhere:
-`"Puppeteer Launcher.exe" --prepare --game=<folder or ISO> --eboot=<EBOOT.elf> --data=<folder>` builds the game without a window, and
+`"Puppeteer Launcher.exe" --prepare --game=<folder or ISO> --data=<folder>` builds the game without a window, and
 `"Puppeteer Launcher.exe" --play --data=<folder>` starts it.
 
 Don't share the `Puppeteer.exe` that comes out: it holds the game's own code.
+
+### Which copies work?
+
+| Copy | Works |
+|---|---|
+| European disc (BCES00935), folder or decrypted ISO | Yes |
+| The same disc as an encrypted ISO, with its `.dkey` or `.key` file next to it (same name) | Yes |
+| Digital version (pkg, such as NPEA00439) | Not yet |
+| American, Japanese and Asian versions | Not yet |
+
+The code of every version is a little different, so each one needs its own work. **Do you own another version?** Install or unpack it, choose its folder
+in the launcher, and post the `version-info.txt` it makes in an [issue](../../issues). That file holds only numbers, nothing of the game. Please never post game files.
 
 *Puppeteer* is the property of Sony Interactive Entertainment. This project is not affiliated with or endorsed by Sony.
 
@@ -34,7 +46,7 @@ Don't share the `Puppeteer.exe` that comes out: it holds the game's own code.
 - Theatre lighting: light beams from the game's own lamps, soft shadows, bounce light and glow
 - Keyboard, mouse and controller, all remappable
 - Faster loading
-- A launcher that finds and checks your own copy, unpacks a decrypted ISO, builds the game from it and changes the settings (English and Dutch)
+- A launcher that takes your ISO or folder, opens and checks it, builds the game from it and changes the settings (English and Dutch)
 - Debug Mode in the pause menu: free camera, cheats, model viewer, texture viewer (English and Dutch)
 
 ## Known problems

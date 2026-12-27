@@ -169,6 +169,16 @@ NextRouteDisp, KutaroCollDisp, SetupList/StageList_Debug.txt, "eval script/scrap
 - Filmrecorder voor de trailer (alleen Linux): `/tmp/film` en `hulpscripts/film.py`.
 - Bij de tijgerbaas (a13_HT2_Lb) blijft het rechterdoek dicht als je de scenes ervoor overslaat met go_to_next_layer: het levelscript sluit en opent dat doek zelf (Request_close_curtain).
 
+## Eenentwintigste versie (download 0.1.2): alleen nog een ISO of map kiezen
+- launcher/elf.h: zoekt RPCS3 (naast het spel, bureaublad, documenten, downloads, Program Files, EmuDeck, schijven tot drie mappen diep; nieuwste eerst) en
+  laat die EBOOT.BIN omzetten met `rpcs3.exe --decrypt`, zonder venster en zonder firmware. Er wordt met een kopie in eboot-tijdelijk gewerkt.
+  Een RPCS3 zonder de tekst "Decrypt PS3 binaries" is te oud. Staat RPCS3 open, dan vragen we om het te sluiten. Zo staan er geen sleutels in dit project.
+- launcher/iso.h: een versleutelde ISO wordt uitgepakt met het sleutelbestand ernaast (.dkey: 32 hextekens, .key: 16 bytes). AES-128-CBC per sector, IV = sectornummer;
+  de open stukken staan in sector 0.
+- Andere uitgave: version-info.txt met titel, grootte en controlesommen per deel. Is de EBOOT.elf precies gelijk, dan mag de titel anders zijn.
+- pkg: alleen herkend (nummer op 0x37), nog niet bruikbaar. Er is een speler met een eigen digitale versie nodig om de adressen te vergelijken.
+- recomplauncher.json: "eboot" is nu optioneel en neemt ook rpcs3.exe. --eboot neemt rpcs3.exe, EBOOT.elf of EBOOT.BIN.
+
 ## Twintigste versie (download 0.1.1): RecompLauncher
 - Launcher zonder venster: --prepare (bouwen, met "progress" en "wrong-input" op de uitvoer) en --play (meteen starten). Afsluitcodes 20, 21, 22.
 - g_data: het gebouwde spel, Puppeteer.ini, opslag en logs staan in RECOMPLAUNCHER_DATA of --data; zonder die twee naast de launcher, zoals eerst.

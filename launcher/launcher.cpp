@@ -19,6 +19,7 @@
 using std::min; using std::max;
 #include <gdiplus.h>
 #include "iso.h"
+#include "elf.h"
 #include "sha256.h"
 #include "fonts.inc"
 namespace G = Gdiplus;
@@ -68,7 +69,7 @@ static bool ini_schrijf(const char* naam, const std::string& w)
 
 /* ---- het spel zoeken en nakijken ---- */
 static const char* const EBOOT_SHA = "97c16981a0f5e123c10e424bbea3c1b301adcba0c649008e3685e9270287b4bf";      /* BCES00935 v01.00 */
-struct Spel { W map, elf, titel; int ontbreekt = 0; bool gevonden = false, versie = false, elf_goed = false, exe = false, kit = false, oud = false; bool klaar() const { return gevonden && versie && !ontbreekt && elf_goed && exe; } };
+struct Spel { W map, elf, bin, titel; int ontbreekt = 0; bool gevonden = false, versie = false, elf_goed = false, exe = false, kit = false, oud = false; bool klaar() const { return gevonden && versie && !ontbreekt && elf_goed && exe; } };
 static Spel g_spel;
 static W ansi_naar_w(const std::string& s) { W w(s.size() + 1, 0); const int n = MultiByteToWideChar(CP_ACP, 0, s.data(), (int)s.size(), &w[0], (int)w.size()); w.resize(n); return w; }
 static bool w_naar_ansi(const W& w, std::string& uit)
@@ -104,7 +105,9 @@ static void zoek_spel()                                    /* zelfde volgorde al
         if (!p.empty() && is_er(p + L"\\USRDIR\\data\\dddd.img")) { s.map = p; s.gevonden = true; break; }
     if (s.gevonden) {
         s.titel = sfo_titel(s.map + L"\\PARAM.SFO"); s.versie = s.titel.empty() || s.titel == L"BCES00935"; s.ontbreekt = ontbrekend(s.map);
-        for (const W& p : { eigen, g_map + L"\\EBOOT.elf", b + L"\\EBOOT.elf", s.map + L"\\USRDIR\\EBOOT.elf", s.map + L"\\..\\EBOOT.elf" }) if (is_er(p)) { s.elf = p; s.elf_goed = elf_goed(p); break; }
+        for (const W& p : { eigen, g_map + L"\\EBOOT.elf", b + L"\\EBOOT.elf", s.map + L"\\USRDIR\\EBOOT.elf", s.map + L"\\..\\EBOOT.elf" }) if (is_er(p)) { s.elf = p; s.elf_goed = elf_goed(p); if (s.elf_goed) break; }
+        if (const W p = s.map + L"\\USRDIR\\EBOOT.BIN"; is_er(p)) s.bin = p;
+        s.versie |= s.elf_goed;                            /* precies dezelfde code: dan is een andere uitgave ook goed */
     }
     /* Puppeteer.exe wordt hier gemaakt uit het eigen spel (map kit). Het .txt-bestand ernaast zegt met welk bouwpakket. */
     s.kit = is_er(g_map + L"\\kit\\build_game.py") && is_er(g_map + L"\\kit\\python\\python.exe"); s.exe = is_er(g_data + L"\\Puppeteer.exe"); std::string stempel, kit;
@@ -128,6 +131,7 @@ static float g_open = 0, g_doel = 1; static bool g_start_na; static DWORD g_vori
 static std::atomic<int> g_iso_deel{ 0 }, g_iso_klaar{ 0 }; static std::atomic<bool> g_iso_stop{ false }; static HANDLE g_iso_draad; static W g_iso_pad, g_iso_doel; static iso::Fout g_iso_fout;
 static void meld(const W& t, bool fout = false) { g_melding = t; g_fout = fout; }
 static void ga_na() { g_scherm = g_spel.klaar() ? HOOFD : KIEZEN; }
+static std::atomic<int> g_elf_klaar{ 0 }; static HANDLE g_elf_draad; static elf::Fout g_elf_fout; static W g_elf_keus, g_elf_bin; static bool g_elf_bezig, g_geen_rpcs3, g_info;
 static bool onthoud_map(const W& m) { std::string a; if (!w_naar_ansi(m, a) || !ini_schrijf("SPELMAP", a)) { meld(T(L"Ik kan je keuze niet bewaren in Puppeteer.ini.", L"I can't save your choice in Puppeteer.ini."), true); return false; } return true; }
 
 static W kies(bool map, const wchar_t* titel, const wchar_t* soort, const wchar_t* filter)
@@ -138,18 +142,69 @@ static W kies(bool map, const wchar_t* titel, const wchar_t* soort, const wchar_
     IShellItem* i = 0; if (SUCCEEDED(d->Show(g_w)) && SUCCEEDED(d->GetResult(&i))) { PWSTR p = 0; if (SUCCEEDED(i->GetDisplayName(SIGDN_FILESYSPATH, &p))) { r = p; CoTaskMemFree(p); } i->Release(); }
     d->Release(); return r;
 }
+/* ---- EBOOT.BIN van de speler omzetten met zijn eigen RPCS3 ---- */
+static W elf_werk() { return g_data + L"\\eboot-tijdelijk"; }
+static void elf_doe()
+{
+    std::vector<W> bij = { g_data, g_map }; if (!g_iso_pad.empty()) bij.insert(bij.begin(), g_iso_pad.substr(0, g_iso_pad.find_last_of(L'\\'))); if (!g_spel.map.empty()) bij.insert(bij.begin(), g_spel.map);
+    g_elf_fout = elf::omzetten(g_elf_keus, bij, g_elf_bin, elf_werk(), g_iso_stop);
+    if (g_elf_fout != elf::GOED) { DeleteFileW((elf_werk() + L"\\EBOOT.elf").c_str()); RemoveDirectoryW(elf_werk().c_str()); }
+}
+static DWORD WINAPI elf_draad(LPVOID) { elf_doe(); g_elf_klaar = 1; return 0; }
+/* Welke uitgave is dit? Alleen nummers en controlesommen, niets van het spel zelf. Zo kan een speler helpen met een andere versie. */
+static void schrijf_info(const std::string& e)
+{
+    auto b = [&](size_t o, int n) { uint64_t v = 0; for (int i = 0; i < n && o + i < e.size(); i++) v = v << 8 | (uint8_t)e[o + i]; return v; };
+    std::string t = "Puppeteer: Recompiled - which version is this?\r\nThis file holds only numbers, nothing of the game itself.\r\n\r\ntitle " + std::string(g_spel.titel.begin(), g_spel.titel.end()) + "\r\nsize " + std::to_string(e.size()) + "\r\nsha256 " + sha256_hex(e.data(), e.size()) + "\r\n";
+    if (e.size() > 64 && !memcmp(e.data(), "\x7f" "ELF", 4)) { const uint64_t ph = b(32, 8), n = b(56, 2); for (uint64_t i = 0; i < n && i < 16; i++) { const uint64_t p = ph + i * 56, van = b(p + 8, 8), l = b(p + 32, 8); if (van > e.size() || l > e.size() - van) break; char r[160]; snprintf(r, sizeof r, "part %d type %llx at %llx size %llx ", (int)i, (unsigned long long)b(p, 4), (unsigned long long)b(p + 16, 8), (unsigned long long)l); t += r + sha256_hex(e.data() + van, (size_t)l) + "\r\n"; } }
+    g_info = schrijf_alles(g_data + L"\\version-info.txt", t);
+}
+/* het resultaat overnemen: 0 goed, 1 andere versie, 2 kan niet schrijven */
+static int elf_neem()
+{
+    const W u = elf_werk() + L"\\EBOOT.elf", d = g_data + L"\\EBOOT.elf"; std::string e; int r = 1;
+    if (lees_alles(u, e)) { if (sha256_hex(e.data(), e.size()) == EBOOT_SHA) { if (is_er(d) && !elf_goed(d)) MoveFileExW(d.c_str(), (g_data + L"\\EBOOT-oud.elf").c_str(), MOVEFILE_REPLACE_EXISTING); r = MoveFileExW(u.c_str(), d.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED) ? 0 : 2; } else schrijf_info(e); }
+    DeleteFileW(u.c_str()); RemoveDirectoryW(elf_werk().c_str()); return r;
+}
+static void start_elf(const W& rpcs3, const W& bin)
+{
+    if (g_elf_draad || bin.empty()) return; g_elf_keus = rpcs3; g_elf_bin = bin; g_elf_klaar = 0; g_iso_stop = false; g_geen_rpcs3 = g_info = false; g_melding.clear(); g_elf_bezig = true; g_scherm = BEZIG;
+    g_elf_draad = CreateThread(0, 0, elf_draad, 0, 0, 0); if (!g_elf_draad) { g_elf_bezig = false; g_scherm = KIEZEN; meld(T(L"Dat lukt nu niet. Probeer het nog eens.", L"That doesn't work right now. Please try again."), true); }
+}
+static void elf_af()
+{
+    WaitForSingleObject(g_elf_draad, INFINITE); CloseHandle(g_elf_draad); g_elf_draad = 0; g_elf_klaar = 0; g_elf_bezig = false; W m; bool f = true;
+    switch (g_elf_fout) {
+    case elf::GOED: { const int r = elf_neem(); if (r == 1 && g_spel.versie) m = T(L"Deze kopie is veranderd of heeft een update. Alleen het origineel van de schijf werkt (versie 1.00).", L"This copy has been changed or updated. Only the original from the disc works (version 1.00)."); else if (r == 1) m = T(L"Deze uitgave van het spel werkt nog niet, alleen de Europese schijf (BCES00935, versie 1.00).", L"This edition of the game doesn't work yet, only the European disc (BCES00935, version 1.00)."); else if (r) m = T(L"Ik kan niet in deze map schrijven.", L"I can't write to this folder."); break; }
+    case elf::GESTOPT: m = T(L"Gestopt.", L"Stopped."); f = false; break;
+    case elf::GEEN_RPCS3: g_geen_rpcs3 = true; m = T(L"De code op je schijf is versleuteld. RPCS3 (gratis) kan hem openen, maar staat niet op je pc. Download het of kies rpcs3.exe zelf.", L"The code on your disc is encrypted. RPCS3 (free) can open it, but I can't find RPCS3 on your PC. Download and unpack it, or point me to rpcs3.exe."); break;
+    case elf::TE_OUD: g_geen_rpcs3 = true; m = T(L"Je RPCS3 is te oud om dit te kunnen. Download de nieuwste versie en probeer opnieuw.", L"Your RPCS3 is too old for this. Download the newest version and try again."); break;
+    case elf::STAAT_OPEN: m = T(L"RPCS3 staat nog open. Sluit het en probeer opnieuw.", L"RPCS3 is still open. Close it and try again."); break;
+    default: m = T(L"RPCS3 kon EBOOT.BIN niet openen. Start RPCS3 een keer zelf om te zien of het werkt, en probeer opnieuw.", L"RPCS3 couldn't open EBOOT.BIN. Start RPCS3 once yourself to see if it works, then try again.");
+    }
+    if (!g_spel.versie && g_elf_fout != elf::GOED && g_elf_fout != elf::GESTOPT) { g_geen_rpcs3 = false; m = T(L"Deze uitgave van het spel werkt nog niet, alleen de Europese schijf (BCES00935, versie 1.00).", L"This edition of the game doesn't work yet, only the European disc (BCES00935, version 1.00)."); }
+    zoek_spel(); ga_na(); if (!m.empty()) meld(m, f);
+}
+/* na het kiezen van een spel gaat het vanzelf verder */
+static void gekozen() { g_geen_rpcs3 = g_info = false; zoek_spel(); ga_na(); if (g_spel.gevonden && !g_spel.elf_goed && !g_spel.bin.empty()) start_elf(L"", g_spel.bin); }
 static void kies_map()
 {
     const W m = kies(true, T(L"Kies de map met je eigen spel", L"Choose the folder with your own game"), 0, 0); if (m.empty()) return;
     const W s = zoek_onder(m, 3);
     if (s.empty()) return meld(T(L"In die map vind ik geen Puppeteer. Kies de map waar PS3_GAME of USRDIR in zit.", L"I can't find Puppeteer in that folder. Choose the folder that contains PS3_GAME or USRDIR."), true);
     if (!onthoud_map(s)) return;
-    g_melding.clear(); zoek_spel(); ga_na();
+    g_melding.clear(); gekozen();
 }
 static DWORD WINAPI iso_draad(LPVOID) { g_iso_fout = iso::uitpakken(g_iso_pad, g_iso_doel, g_iso_deel, g_iso_stop); g_iso_klaar = 1; return 0; }
+static W pkg_titel(const W& p)                             /* het nummer staat leesbaar vooraan in een pkg */
+{
+    HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0); if (h == INVALID_HANDLE_VALUE) return L""; char b[0x60] = {}; DWORD n = 0; ReadFile(h, b, sizeof b, &n, 0); CloseHandle(h);
+    if (n < sizeof b || memcmp(b, "\x7fPKG", 4)) return L""; W t; for (int i = 0x37; i < 0x40; i++) if (isalnum((unsigned char)b[i])) t += (wchar_t)b[i]; return t.empty() ? L"PSN" : t;
+}
 static void kies_iso()
 {
-    const W p = kies(false, T(L"Kies de ISO van je eigen spel", L"Choose the ISO of your own game"), L"ISO", L"*.iso"); if (p.empty()) return;
+    const W p = kies(false, T(L"Kies de ISO van je eigen spel", L"Choose the ISO of your own game"), L"ISO", L"*.iso;*.pkg"); if (p.empty()) return;
+    if (const W i = pkg_titel(p); !i.empty()) return meld(W(T(L"Dit is een pkg, de digitale versie (", L"This is a pkg, the digital version (")) + i + T(L"). Die werkt nog niet, alleen de Europese schijf. Wil je helpen? Installeer hem in RPCS3 en kies dan hier de map van het spel.", L"). It doesn't work yet, only the European disc. Want to help? Install it in RPCS3, then choose the game's folder here."), true);
     g_iso_doel = g_data + L"\\disc"; for (int i = 2; is_er(g_iso_doel); i++) g_iso_doel = g_data + L"\\disc-" + std::to_wstring(i);     /* nooit over iets bestaands heen */
     g_iso_pad = p; g_iso_deel = 0; g_iso_klaar = 0; g_iso_stop = false; g_melding.clear(); g_scherm = BEZIG; g_iso_draad = CreateThread(0, 0, iso_draad, 0, 0, 0);
     if (!g_iso_draad) { g_scherm = KIEZEN; meld(T(L"Uitpakken lukt nu niet. Probeer het nog eens.", L"Can't unpack right now. Please try again."), true); }
@@ -162,14 +217,16 @@ static void iso_af()
     case iso::GESTOPT: meld(T(L"Uitpakken gestopt.", L"Unpacking stopped.")); break;
     case iso::GEEN_PLAATS: meld(T(L"Er is niet genoeg plaats op je schijf om het spel uit te pakken.", L"There is not enough disk space to unpack the game."), true); break;
     case iso::GEEN_SPEL: meld(T(L"In deze ISO zit geen Puppeteer.", L"This ISO does not contain Puppeteer."), true); break;
-    case iso::VERSLEUTELD: meld(T(L"Deze ISO is nog versleuteld. Je hebt een ontsleutelde kopie van je eigen schijf nodig.", L"This ISO is still encrypted. You need a decrypted copy of your own disc."), true); break;
+    case iso::VERSLEUTELD: meld(T(L"Deze ISO is versleuteld. Zet het sleutelbestand van je schijf ernaast (zelfde naam, maar .dkey of .key) en kies hem opnieuw.", L"This ISO is encrypted. Put your disc's key file next to it (same name, but .dkey or .key) and choose it again."), true); break;
+    case iso::FOUTE_SLEUTEL: meld(T(L"Het sleutelbestand naast deze ISO hoort niet bij deze schijf.", L"The key file next to this ISO doesn't belong to this disc."), true); break;
     default: meld(T(L"Uitpakken is mislukt. Misschien is de ISO beschadigd of de schijf vol.", L"Unpacking failed. The ISO may be damaged or the disk full."), true);
     }
-    zoek_spel(); ga_na();
+    if (g_iso_fout == iso::GOED) return gekozen(); zoek_spel(); ga_na();
 }
 static void kies_elf()
 {
-    const W p = kies(false, T(L"Kies EBOOT.elf", L"Choose EBOOT.elf"), L"EBOOT.elf", L"*.elf"); if (p.empty()) return;
+    const W p = kies(false, T(L"Kies rpcs3.exe, of een EBOOT.elf die je al hebt", L"Choose rpcs3.exe, or an EBOOT.elf you already have"), L"rpcs3.exe, EBOOT.elf", L"*.exe;*.elf"); if (p.empty()) return;
+    if (p.size() > 4 && !lstrcmpiW(p.c_str() + p.size() - 4, L".exe")) return start_elf(p, g_spel.bin);
     if (!elf_goed(p)) return meld(T(L"Dat is niet de juiste EBOOT.elf. Hij moet van de Europese versie 1.00 komen.", L"That is not the right EBOOT.elf. It must come from the European version 1.00."), true);
     const W d = g_data + L"\\EBOOT.elf"; if (is_er(d) && lstrcmpiW(d.c_str(), p.c_str())) MoveFileExW(d.c_str(), (g_data + L"\\EBOOT-oud.elf").c_str(), MOVEFILE_REPLACE_EXISTING);
     if (lstrcmpiW(d.c_str(), p.c_str()) && !CopyFileW(p.c_str(), d.c_str(), TRUE)) return meld(T(L"Ik kan EBOOT.elf niet naar deze map kopi\u00ebren.", L"I can't copy EBOOT.elf to this folder."), true);
@@ -355,8 +412,8 @@ static void teken_kiezen(G::Graphics& g)
     const Spel& s = g_spel; G::GraphicsPath p; rond(p, 190, 236, 620, 296, 12); G::SolidBrush b(G::Color(190, 16, 5, 12)); g.FillPath(&b, &p); G::Pen pn(G::Color(0x90C79A55), 1); g.DrawPath(&pn, &p);
     if (!s.gevonden) {
         tekst(g, TITEL, 26, 500, 256, T(L"Kies je eigen spel", L"Choose your own game"), GOUD);
-        const float y = alinea(g, TEKST, 18, 500, 300, 550, T(L"In deze launcher zit geen spel. Je hebt een kopie nodig van je eigen PS3-schijf van Puppeteer, Europese versie. De meeste pc-lezers kunnen de schijf zelf niet lezen.", L"This launcher contains no game. You need a copy of your own PS3 disc of Puppeteer, European version. Most PC drives can't read the disc itself."), CREME);
-        knop(g, 382, y + 14, 210, 48, T(L"Map kiezen", L"Choose folder"), 19, kies_map); knop(g, 618, y + 14, 210, 48, T(L"ISO kiezen", L"Choose ISO"), 19, kies_iso);
+        const float y = alinea(g, TEKST, 18, 500, 300, 550, T(L"In deze launcher zit geen spel. Je hebt een kopie nodig van je eigen PS3-schijf van Puppeteer, Europese versie: een ISO, of een map met PS3_GAME. Met RPCS3 op je pc gaat de rest vanzelf.", L"This launcher contains no game. You need a copy of your own PS3 disc of Puppeteer, European version: an ISO, or a folder with PS3_GAME. With RPCS3 on your PC, the rest is automatic."), CREME);
+        knop(g, 382, y + 14, 210, 48, T(L"ISO kiezen", L"Choose ISO"), 19, kies_iso); knop(g, 618, y + 14, 210, 48, T(L"Map kiezen", L"Choose folder"), 19, kies_map);
         if (!g_melding.empty()) alinea(g, VET, 17, 500, y + 80, 560, g_melding, g_fout ? ROOD : CREME);
         return;
     }
@@ -364,7 +421,7 @@ static void teken_kiezen(G::Graphics& g)
     auto regel = [&](bool ok, const W& t) { vink(g, 232, y + 2, ok); tekst(g, TEKST, 18, 260, y, t, ok ? CREME : ROOD, 0); y += 29; };
     regel(s.versie, s.versie ? W(T(L"Puppeteer, Europese versie", L"Puppeteer, European version")) : W(T(L"Dit is versie ", L"This is version ")) + s.titel + T(L", alleen BCES00935 werkt", L", only BCES00935 works"));
     regel(!s.ontbreekt, s.ontbreekt ? W(T(L"Er ontbreken spelbestanden: ", L"Missing game files: ")) + std::to_wstring(s.ontbreekt) : W(T(L"Alle spelbestanden zijn er", L"All game files are there")));
-    regel(s.elf_goed, s.elf_goed ? T(L"EBOOT.elf klopt", L"EBOOT.elf is correct") : s.elf.empty() ? T(L"EBOOT.elf ontbreekt nog", L"EBOOT.elf is still missing") : T(L"EBOOT.elf is van een andere versie", L"EBOOT.elf is from another version"));
+    regel(s.elf_goed, s.elf_goed ? T(L"De code van het spel klopt", L"The game's code is correct") : !s.bin.empty() ? T(L"De code van het spel is nog versleuteld", L"The game's code is still encrypted") : s.elf.empty() ? T(L"EBOOT.BIN ontbreekt in de map van het spel", L"EBOOT.BIN is missing from the game's folder") : T(L"EBOOT.elf is van een andere versie", L"EBOOT.elf is from another version"));
     const bool kan = s.gevonden && s.versie && !s.ontbreekt && s.elf_goed && s.kit, moet = kan && (!s.exe || s.oud);
     if (s.exe || !s.kit || !kan) regel(s.exe && !s.oud, !s.exe ? s.kit ? T(L"Het spel is nog niet gemaakt", L"The game has not been built yet") : T(L"De map \"kit\" ontbreekt: pak de hele download opnieuw uit", L"The \"kit\" folder is missing: unpack the whole download again") : s.oud ? T(L"Er is een nieuwe versie: maak het spel opnieuw", L"There is a new version: build the game again") : T(L"Het spel staat klaar", L"The game is ready"));
     if (moet) { if (!s.oud) { y += 2; alinea(g, TEKST, 16, 500, y, 580, T(L"Nu maakt je pc het spel uit je eigen kopie. Dat gebeurt een keer.", L"Now your PC builds the game from your own copy. This happens once."), DOF); }
@@ -373,11 +430,14 @@ static void teken_kiezen(G::Graphics& g)
         if (s.oud) link(g, 500, 546, T(L"Nu niet, gewoon spelen", L"Not now, just play"), [] { g_melding.clear(); g_scherm = HOOFD; }); else link(g, 500, 546, T(L"Andere map kiezen", L"Choose another folder"), kies_map);
         return; }
     y += 4; if (!g_melding.empty()) y = alinea(g, VET, 16, 500, y, 580, g_melding, g_fout ? ROOD : CREME);
-    else if (!s.elf_goed && s.versie) y = alinea(g, TEKST, 16, 500, y, 580, T(L"Die maak je met RPCS3: Utilities, Decrypt PS3 Binaries, en kies daar EBOOT.BIN uit de map USRDIR van je spel.", L"Make it with RPCS3: Utilities, Decrypt PS3 Binaries, then pick EBOOT.BIN from your game's USRDIR folder."), DOF);
+    else if (!s.elf_goed && !s.bin.empty()) y = alinea(g, TEKST, 16, 500, y, 580, T(L"RPCS3 op je pc kan hem openen. Dat gaat vanzelf en duurt even.", L"RPCS3 on your PC can open it. That works by itself and takes a moment."), DOF);
     const float ky = 478; if (s.klaar()) { knop(g, 304, ky, 180, 42, T(L"Terug", L"Back"), 18, [] { g_melding.clear(); g_scherm = HOOFD; }); }
-    else if (!s.elf_goed && s.versie) knop(g, 304, ky, 180, 42, T(L"EBOOT.elf kiezen", L"Choose EBOOT.elf"), 18, kies_elf);
-    else knop(g, 304, ky, 180, 42, T(L"Opnieuw kijken", L"Check again"), 18, [] { g_melding.clear(); zoek_spel(); ga_na(); });
+    else if (!s.elf_goed && !s.bin.empty() && !g_geen_rpcs3 && !g_info) knop(g, 304, ky, 180, 42, T(L"Openen", L"Open it"), 18, [] { start_elf(L"", g_spel.bin); });
+    else if (!s.elf_goed && !g_info) knop(g, 304, ky, 180, 42, s.bin.empty() ? T(L"EBOOT.elf kiezen", L"Choose EBOOT.elf") : T(L"RPCS3 kiezen", L"Choose RPCS3"), 18, kies_elf);
+    else knop(g, 304, ky, 180, 42, T(L"Opnieuw kijken", L"Check again"), 18, [] { g_melding.clear(); gekozen(); });
     knop(g, 500, ky, 180, 42, T(L"Andere map", L"Other folder"), 18, kies_map); knop(g, 696, ky, 180, 42, T(L"Andere ISO", L"Other ISO"), 18, kies_iso);
+    if (g_geen_rpcs3 && !s.elf_goed) { link(g, 370, 546, T(L"RPCS3 downloaden (rpcs3.net)", L"Download RPCS3 (rpcs3.net)"), [] { ShellExecuteW(0, L"open", L"https://rpcs3.net/download", 0, 0, SW_SHOWNORMAL); }); link(g, 640, 546, T(L"Ik heb het nu, zoek opnieuw", L"I have it now, search again"), [] { start_elf(L"", g_spel.bin); }); }
+    else if (g_info && !s.elf_goed) link(g, 500, 546, T(L"Helpen? Stuur version-info.txt (alleen nummers) via GitHub", L"Want to help? Send version-info.txt (numbers only) on GitHub"), [] { ShellExecuteW(0, L"open", L"explorer.exe", (L"/select,\"" + g_data + L"\\version-info.txt\"").c_str(), 0, SW_SHOWNORMAL); ShellExecuteW(0, L"open", L"https://github.com/MrBrentSke/Puppeteer-Recompiled/issues", 0, 0, SW_SHOWNORMAL); });
 }
 static void teken_bouwen(G::Graphics& g)
 {
@@ -394,6 +454,11 @@ static void teken_bouwen(G::Graphics& g)
 static void teken_bezig(G::Graphics& g)
 {
     G::GraphicsPath p; rond(p, 210, 260, 580, 220, 12); G::SolidBrush b(G::Color(190, 16, 5, 12)); g.FillPath(&b, &p); const int d = g_iso_deel;
+    if (g_elf_bezig) {
+        tekst(g, TITEL, 24, 500, 282, T(L"Je spel wordt geopend", L"Opening your game"), GOUD); tekst(g, TEKST, 17, 500, 322, T(L"RPCS3 op je pc zet de code om. Dit duurt even.", L"RPCS3 on your PC converts the code. This takes a moment."), CREME);
+        G::GraphicsPath q; rond(q, 270, 362, 460, 18, 9); G::SolidBrush o(G::Color(255, 40, 16, 22)); g.FillPath(&o, &q); { const float x = 270 + 340 * (.5f - .5f * cosf(g_tijd * 1.8f)); G::GraphicsPath v; rond(v, x, 362, 120, 18, 9); G::SolidBrush gb((G::Color(GOUD))); g.FillPath(&gb, &v); }
+        knop(g, 500, 424, 170, 40, T(L"Stoppen", L"Stop"), 18, [] { g_iso_stop = true; }); return;
+    }
     tekst(g, TITEL, 24, 500, 282, T(L"Je spel wordt uitgepakt", L"Unpacking your game"), GOUD); tekst(g, TEKST, 17, 500, 322, T(L"Dit kan een paar minuten duren.", L"This can take a few minutes."), CREME);
     G::GraphicsPath q; rond(q, 270, 362, 460, 18, 9); G::SolidBrush o(G::Color(255, 40, 16, 22)); g.FillPath(&o, &q); if (d > 0) { G::GraphicsPath v; rond(v, 270, 362, 18 + 442.f * d / 1000, 18, 9); G::SolidBrush gb((G::Color(GOUD))); g.FillPath(&gb, &v); }
     tekst(g, VET, 17, 500, 390, std::to_wstring(d / 10) + L"%", CREME); knop(g, 500, 424, 170, 40, T(L"Stoppen", L"Stop"), 18, [] { g_iso_stop = true; });
@@ -424,6 +489,7 @@ static LRESULT CALLBACK venster(HWND w, UINT m, WPARAM wp, LPARAM lp)
     case WM_TIMER: {
         if (g_proces) { if (WaitForSingleObject(g_proces, 0) == WAIT_OBJECT_0) spel_af(); return 0; }
         if (g_iso_klaar) iso_af();
+        if (g_elf_klaar) elf_af();
         if (g_bouw_klaar) bouw_af();
         const DWORD n = GetTickCount(); const float dt = std::min(.1f, (n - g_vorig) / 1000.f); g_vorig = n; g_tijd += dt;
         if (g_open < g_doel) g_open = std::min(g_doel, g_open + dt / 1.5f); else if (g_open > g_doel) g_open = std::max(g_doel, g_open - dt / .8f);
@@ -444,13 +510,13 @@ static LRESULT CALLBACK venster(HWND w, UINT m, WPARAM wp, LPARAM lp)
         return 0; }
     case WM_PAINT: { PAINTSTRUCT p; HDC d = BeginPaint(w, &p); BitBlt(d, 0, 0, PW, PH, g_dc, 0, 0, SRCCOPY); EndPaint(w, &p); return 0; }
     case WM_ERASEBKGND: return 1;
-    case WM_CLOSE: if (g_iso_draad) { g_iso_stop = true; WaitForSingleObject(g_iso_draad, 20000); } bouw_stop(); DestroyWindow(w); return 0;
+    case WM_CLOSE: if (g_elf_draad) { g_iso_stop = true; WaitForSingleObject(g_elf_draad, 8000); } if (g_iso_draad) { g_iso_stop = true; WaitForSingleObject(g_iso_draad, 20000); } bouw_stop(); DestroyWindow(w); return 0;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(w, m, wp, lp);
 }
 /* ---- zonder venster, voor RecompLauncher en andere launchers ----
- *   --prepare --game=<map of ISO> --eboot=<EBOOT.elf> [--data=<map>]   zet het spel klaar ("progress 0.4 tekst" en "wrong-input <id> <reden>")
+ *   --prepare --game=<map of ISO> [--eboot=<rpcs3.exe, EBOOT.elf of EBOOT.BIN>] [--data=<map>]   zet het spel klaar ("progress 0.4 tekst" en "wrong-input <id> <reden>")
  *   --play [--data=<map>]                                             start het spel meteen en wacht tot het stopt
  * De teksten zijn Engels: de andere launcher toont ze. Afsluitcodes: 20 = kopie weg, 21 = nog niet gebouwd, 22 = start niet. */
 static void zeg(const std::string& t) { const std::string r = t + "\n"; DWORD n; const HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE); if (h && h != INVALID_HANDLE_VALUE) WriteFile(h, r.data(), (DWORD)r.size(), &n, 0); }
@@ -478,23 +544,37 @@ static int zet_klaar(const W& kopie, const W& eboot)
                 for (int oud = -1; WaitForSingleObject(g_iso_draad, 500) == WAIT_TIMEOUT;) if (const int d = g_iso_deel; d != oud) { oud = d; char b[64]; snprintf(b, sizeof b, "progress 0 Unpacking your ISO, %d%%", d / 10); zeg(b); }
                 CloseHandle(g_iso_draad);
                 switch (g_iso_fout) { case iso::GOED: break; case iso::GEEN_PLAATS: return fout("There is not enough disk space to unpack the ISO.");
-                    case iso::GEEN_SPEL: return fout("wrong-input game This ISO does not contain Puppeteer."); case iso::VERSLEUTELD: return fout("wrong-input game This ISO is still encrypted. Choose a decrypted copy of your own disc.");
+                    case iso::GEEN_SPEL: return fout("wrong-input game This ISO does not contain Puppeteer."); case iso::VERSLEUTELD: return fout("wrong-input game This ISO is encrypted. Put your disc's key file next to it (same name, but .dkey or .key), or choose a decrypted copy.");
+                    case iso::FOUTE_SLEUTEL: return fout("wrong-input game The key file next to this ISO doesn't belong to this disc.");
                     default: return fout("Unpacking failed. The ISO may be damaged or the disk full."); }
             }
         }
         std::string a; if (!w_naar_ansi(volledig(m), a) || !ini_schrijf("SPELMAP", a)) return fout("Can't save the place of your game in Puppeteer.ini.");
     }
-    if (!eboot.empty()) {
-        std::string s; if (!lees_alles(eboot, s)) return fout("wrong-input eboot It can't be read. Choose EBOOT.elf again.");
-        if (s.size() > 4 && !memcmp(s.data(), "SCE\0", 4)) return fout("wrong-input eboot This file is still encrypted. Decrypt it with RPCS3 first: Utilities, Decrypt PS3 Binaries.");
-        if (sha256_hex(s.data(), s.size()) != EBOOT_SHA) return fout("wrong-input eboot This is not the EBOOT.elf of the European disc version 1.00 (BCES00935). Decrypt the EBOOT.BIN of the disc itself, not of an update.");
-        const W d = g_data + L"\\EBOOT.elf"; if (lstrcmpiW(volledig(eboot).c_str(), volledig(d).c_str()) && !elf_goed(d) && !CopyFileW(eboot.c_str(), d.c_str(), FALSE)) return fout("Can't copy EBOOT.elf. Check that the drive isn't full.");
+    zoek_spel(); W rpcs3, bin = g_spel.bin; const bool exe = eboot.size() > 4 && !lstrcmpiW(eboot.c_str() + eboot.size() - 4, L".exe"); if (exe) rpcs3 = eboot;
+    if (!eboot.empty() && !exe) {
+        std::string s; if (!lees_alles(eboot, s)) return fout("wrong-input eboot It can't be read. Choose it again.");
+        const W d = g_data + L"\\EBOOT.elf"; if (s.size() > 4 && !memcmp(s.data(), "SCE\0", 4)) bin = eboot;
+        else if (sha256_hex(s.data(), s.size()) != EBOOT_SHA) return fout("wrong-input eboot This is not the EBOOT.elf of the European disc version 1.00 (BCES00935). Leave this empty: with RPCS3 on your PC it is made for you.");
+        else if (lstrcmpiW(volledig(eboot).c_str(), volledig(d).c_str()) && !elf_goed(d) && !CopyFileW(eboot.c_str(), d.c_str(), FALSE)) return fout("Can't copy EBOOT.elf. Check that the drive isn't full.");
+        zoek_spel();
+    }
+    if (g_spel.gevonden && !g_spel.elf_goed && !bin.empty()) {
+        zeg("progress 0 Opening your game with RPCS3"); g_elf_keus = rpcs3; g_elf_bin = bin; g_iso_stop = false; elf_doe();
+        if (!g_spel.versie && g_elf_fout != elf::GOED) return fout("wrong-input game This edition of the game doesn't work yet. Only the European disc (BCES00935, version 1.00) does.");
+        switch (g_elf_fout) {
+        case elf::GOED: if (const int r = elf_neem()) return fout(r == 1 && g_spel.versie ? "wrong-input game This copy has been changed or updated. Only the original from the European disc works (BCES00935, version 1.00)." : r == 1 ? "wrong-input game This edition of the game doesn't work yet. Only the European disc (BCES00935, version 1.00) does." : "Can't write EBOOT.elf. Check that the drive isn't full."); break;
+        case elf::GEEN_RPCS3: return fout("wrong-input eboot RPCS3 wasn't found on your PC. It opens the encrypted code of your disc. Download it from rpcs3.net and unpack it, then try again or choose rpcs3.exe here.");
+        case elf::TE_OUD: return fout("wrong-input eboot Your RPCS3 is too old for this. Download the newest version from rpcs3.net and try again.");
+        case elf::STAAT_OPEN: return fout("RPCS3 is still open. Close it and try again.");
+        default: return fout("wrong-input eboot RPCS3 couldn't open the game's code. Start RPCS3 once to see if it works, then try again.");
+        }
     }
     zoek_spel(); const Spel& s = g_spel;
     if (!s.gevonden) return fout("wrong-input game Your copy of the game isn't there any more. Choose it again.");
     if (!s.versie) return fout("wrong-input game This is another version of the game. Only the European disc (BCES00935) works.");
     if (s.ontbreekt) return fout("wrong-input game Some game files are missing (" + std::to_string(s.ontbreekt) + "). Copy or unpack your disc again.");
-    if (!s.elf_goed) return fout("wrong-input eboot Choose EBOOT.elf. You make it from EBOOT.BIN with RPCS3: Utilities, Decrypt PS3 Binaries.");
+    if (!s.elf_goed) return fout("wrong-input game EBOOT.BIN is missing from PS3_GAME/USRDIR. Copy or unpack your disc again.");
     if (!s.kit) return fout("The kit folder of this download is missing. Install the game again.");
     STARTUPINFOW si = { sizeof si }; si.dwFlags = STARTF_USESTDHANDLES; SECURITY_ATTRIBUTES sa = { sizeof sa, 0, TRUE }; HANDLE uit = GetStdHandle(STD_OUTPUT_HANDLE), kind = 0;
     if (!uit || uit == INVALID_HANDLE_VALUE || !DuplicateHandle(GetCurrentProcess(), uit, GetCurrentProcess(), &kind, 0, TRUE, DUPLICATE_SAME_ACCESS)) kind = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, 0);
