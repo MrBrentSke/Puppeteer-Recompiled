@@ -294,8 +294,20 @@ static void bouw_af()
     }
     if (g_spel.exe && !g_spel.oud && !g_fout) ga_na(); else g_scherm = KIEZEN;
 }
+/* Vlak voor het spelen: de lijst met tekenprogramma's uit het eigen spel halen (effects/make_effects.py, minder dan een tel).
+ * Het spel zet ze dan bij het opstarten klaar; zonder lijst hapert het beeld telkens als er een nieuw effect in beeld komt. */
+static void voor_start()
+{
+    if (!GetEnvironmentVariableW(L"RSX_HITCH_LOG", 0, 0)) SetEnvironmentVariableW(L"RSX_HITCH_LOG", L"50"); if (!GetEnvironmentVariableW(L"RSX_GPU_TIME", 0, 0)) SetEnvironmentVariableW(L"RSX_GPU_TIME", L"1");      /* voor het logboek: haperingen en de tijd van de videokaart */
+    const W py = g_map + L"\\kit\\python\\python.exe", m = g_map + L"\\effects", uit = g_data + L"\\shaders"; std::string wil, is; if (!is_er(py) || g_spel.map.empty() || !lees_alles(m + L"\\version.txt", wil)) return;
+    if (lees_alles(uit + L"\\effects.txt", is) && kaal(is) == kaal(wil) && is_er(uit + L"\\guest_programs.bin")) return;
+    W c = L"\"" + py + L"\" -I -B -X utf8 \"" + m + L"\\make_effects.py\" --data \"" + g_spel.map + L"\\USRDIR\\data\" --elf \"" + (g_spel.elf.empty() ? g_data + L"\\EBOOT.elf" : g_spel.elf) + L"\" --out \"" + uit + L"\"";
+    STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi; if (!CreateProcessW(py.c_str(), &c[0], 0, 0, FALSE, CREATE_NO_WINDOW, 0, g_data.c_str(), &si, &pi)) return;
+    if (WaitForSingleObject(pi.hProcess, 30000) == WAIT_TIMEOUT) TerminateProcess(pi.hProcess, 1); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+}
 static void start_spel()
 {
+    voor_start();
     STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi; W c = L"\"" + g_data + L"\\Puppeteer.exe\"";
     if (!CreateProcessW((g_data + L"\\Puppeteer.exe").c_str(), &c[0], 0, 0, FALSE, 0, 0, g_data.c_str(), &si, &pi)) { g_doel = 1; return meld(T(L"Puppeteer.exe start niet. Misschien houdt je virusscanner hem tegen.", L"Puppeteer.exe won't start. Your virus scanner may be blocking it."), true); }
     AllowSetForegroundWindow(pi.dwProcessId); CloseHandle(pi.hThread); g_proces = pi.hProcess; ShowWindow(g_w, SW_HIDE);
@@ -621,7 +633,7 @@ static int zet_klaar(const W& kopie, const W& eboot, bool haal)
 static int speel_meteen()
 {
     if (!data_klaar()) return 22; zoek_spel(); if (!g_spel.gevonden) { zeg("Your copy of the game isn't there any more."); return 20; } if (!g_spel.exe) { zeg("The game has not been built yet."); return 21; }
-    STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi; W c = L"\"" + g_data + L"\\Puppeteer.exe\"";
+    voor_start(); STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi; W c = L"\"" + g_data + L"\\Puppeteer.exe\"";
     if (!CreateProcessW((g_data + L"\\Puppeteer.exe").c_str(), &c[0], 0, 0, FALSE, 0, 0, g_data.c_str(), &si, &pi)) { zeg("Puppeteer.exe won't start. Your virus scanner may be blocking it."); return 22; }
     AllowSetForegroundWindow(pi.dwProcessId); WaitForSingleObject(pi.hProcess, INFINITE); DWORD k = 0; GetExitCodeProcess(pi.hProcess, &k); return (int)k;
 }

@@ -1,4 +1,4 @@
-PUPPETEER: RECOMPILED  -  test version 0.1.3
+PUPPETEER: RECOMPILED  -  test version 0.1.4
 Unofficial fan project by MrBrenske. Nederlands staat onderaan.
 
 THERE IS NO GAME IN THIS DOWNLOAD

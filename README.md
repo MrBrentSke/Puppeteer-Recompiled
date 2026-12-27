@@ -47,7 +47,7 @@ in the launcher, and post the `version-info.txt` it makes in an [issue](../../is
 - All 14 languages of the European disc: pick one in the launcher
 - Theatre lighting: light beams from the game's own lamps, soft shadows, bounce light and glow
 - Keyboard, mouse and controller, all remappable
-- Faster loading
+- Faster loading, and every effect ready before you see it: the launcher collects the game's 323 small drawing programs from your own disc, so the picture doesn't stutter at scene changes
 - A launcher that takes your ISO or folder, opens and checks it, builds the game from it and changes the settings (English and Dutch)
 - Debug Mode in the pause menu: free camera, cheats, model viewer, texture viewer (English and Dutch)
 
@@ -76,6 +76,7 @@ Players don't need this: the launcher does it all. For developers:
 
 - `builder/build_game.py` goes from `EBOOT.elf` to `Puppeteer.exe`: it checks the file, translates the PowerPC and SPU code with
   ps3recomp-ce, compiles the result and links it with our own code. The launcher runs it with the kit from the download.
+- `effects/make_effects.py` collects the drawing programs from the disc. `places.txt` only says where they are, `pipelines.txt` how the game uses them.
 - `builder/make_kit.sh` puts that kit together and `builder/make_release.sh` makes the zip. `builder/check_kit.py` looks for pieces of the game in it.
 - To work on the port itself: get ps3recomp-ce at commit `7cd6f8a`, apply `patches/ps3recomp-ce-puppeteer.patch`, run
   `build_game.py --only-lift` to translate your own game, put its `ppu` output in `recompiled/` and its `spu` output in `spu/`, and build with

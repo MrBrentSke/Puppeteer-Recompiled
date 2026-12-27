@@ -169,6 +169,16 @@ NextRouteDisp, KutaroCollDisp, SetupList/StageList_Debug.txt, "eval script/scrap
 - Filmrecorder voor de trailer (alleen Linux): `/tmp/film` en `hulpscripts/film.py`.
 - Bij de tijgerbaas (a13_HT2_Lb) blijft het rechterdoek dicht als je de scenes ervoor overslaat met go_to_next_layer: het levelscript sluit en opent dat doek zelf (Request_close_curtain).
 
+## Drieentwintigste versie (download 0.1.4): geen haperingen meer door nieuwe effecten
+- Spelers misten de map shaders (guest_programs.bin is spelcode). Elk nieuw effect kostte dan 8 ms wachten per beeld en een voorwerp dat even wegbleef:
+  153 keer tot in a12 (Wine, Vulkan), met de lijst 7, en die 7 staan er nu ook in (441 pijplijnen, 323 programma's).
+- Alle programma's staan letterlijk in de spelbestanden, op ingebakken getallen na (die doen er voor de vertaling niet toe): 49 blokken in EBOOT.elf, dddd.img,
+  19/*.paz en a??.img.dc. effects/places.txt = soort, naam (hash van de motor), maat, bestand, begin van het blok "segs" (-1 = los), plek, FNV-1a van wat er staat.
+  Tekenprogramma's staan er zoals in het geheugen, hoekpuntprogramma's met omgekeerde bytes per woord.
+- De launcher maakt shaders vlak voor het spelen (voor_start), als effects.txt niet gelijk is aan effects/version.txt. Het bouwpakket is gelijk gebleven.
+- De launcher zet ook RSX_HITCH_LOG=50 en RSX_GPU_TIME=1: haperingen en de tijd van de videokaart komen in het logboek.
+- Nog open: op een GTX 1650 (laptop) 28 beelden/s in levels, ook met het licht op 1/4. Eerst de regels [gpu-time] uit een nieuw logboek bekijken.
+
 ## Tweeentwintigste versie (download 0.1.3): RPCS3 vanzelf ophalen
 - launcher/rpcs3.h: vindt de launcher geen bruikbare RPCS3, dan haalt hij (na een klik, of met --get-rpcs3) de nieuwste uitgave van RPCS3/rpcs3-binaries-win via
   api.github.com, controleert de sha256 van de makers, pakt alleen rpcs3.exe en de dll's uit in rpcs3-tijdelijk, zet EBOOT.BIN om en ruimt alles op.
