@@ -130,7 +130,7 @@
     }
   ],
   "folders": {
-    "game": [{ "path": "{data}" }],
+    "game": [{ "path": "{data}/disc" }],
     "saves": [{ "path": "{data}/opslag/savedata" }],
     "logs": [{ "path": "{data}/logs" }]
   },
